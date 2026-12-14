@@ -1,4 +1,5 @@
-# 後端 API 容器（前端放 S3 + CloudFront、資料庫是本機 SQL Server / RDS / 資料庫 EC2，都不在這裡）。
+# 後端 API 容器（前端放 S3 + CloudFront 或 Firebase Hosting、資料庫是本機 SQL Server / RDS / 資料庫 EC2，都不在這裡）。
+# 另有 tunnel 服務（Cloudflare Tunnel，加 --profile tunnel 才啟動，見檔案最後）。
 # compose 是「怎麼啟動容器」的說明書，這份檔案等於：
 #   docker build -t booking-api:local ./backend
 #   docker run -d --env-file backend/.env --env-file backend/.env.docker -p 8000:8000 \
@@ -11,6 +12,8 @@
 #   docker compose ps              看狀態（含 healthy / unhealthy）
 #   docker compose logs -f api     持續看 log，Ctrl+C 離開（不會停掉容器）
 #   docker compose down            停止並刪除容器與網路（image 保留）
+#   docker compose --profile tunnel up -d     連同 Cloudflare Tunnel 一起啟動（要先在根目錄 .env 填 TUNNEL_TOKEN）
+#   docker compose --profile tunnel down      停止時也要加 --profile，tunnel 容器才會一起停
 #
 # 上 AWS：EC2 上的 compose 改用 ECR 的 image（不 build），設定由 SSM Parameter Store 產生，見 blueprint_revised.md 第 10 節。
 services:
@@ -66,4 +69,24 @@ services:
         max-size: "10m"
         max-file: "3"
 
-    # 沒寫 healthcheck：沿用 Dockerfile 的 HEALTHCHECK。只有一個服務，不需要 depends_on
+    # 沒寫 healthcheck：沿用 Dockerfile 的 HEALTHCHECK
+
+  # Cloudflare Tunnel（不用 AWS 的部署，見 system_layout.md 4-6）：主動連出到 Cloudflare，
+  # 把 https://<API 網址> 轉給同一個 compose 網路裡的 api（Cloudflare 的 Public Hostname 設 HTTP、api:8000），主機不用開對外的 port。
+  # profiles：平常 docker compose up 不會啟動它；要對外時才用 docker compose --profile tunnel up -d
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    # token 放在專案根目錄的 .env（不進 git），compose 讀進來後以環境變數交給 cloudflared。
+    # 沒設定時是空字串，cloudflared 會啟動失敗並不斷重啟，看 docker compose logs tunnel
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    depends_on:
+      - api
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    profiles: ["tunnel"]

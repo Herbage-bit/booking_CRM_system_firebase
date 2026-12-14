@@ -200,7 +200,11 @@ HTTP 409  { "code": 50005, "message": "該時段與既有預約重疊" }
 - **CD**（`ci.yml` 的 `deploy-frontend`）：push main、前端 / 資料庫與後端 / Docker 三個檢查都通過後，以 repo Variables 的 `VITE_API_BASE_URL`、`VITE_LIFF_ID` 打包，用 `FirebaseExtended/action-hosting-deploy` 部署到 live channel。PR 不部署；沒設 `FIREBASE_PROJECT_ID` 時整個 job 略過；`VITE_API_BASE_URL` 不是 `https://` 開頭就擋下。需要 Secrets `FIREBASE_SERVICE_ACCOUNT`（service account 金鑰 JSON）與 Variables `FIREBASE_PROJECT_ID`、`VITE_API_BASE_URL`、`VITE_LIFF_ID`。`VITE_` 的值會寫進前端 JS，本來就公開，放 Variables。
 - **手動部署**（第一次或不經 CI）：複製 `frontend/.env.example` 為 `frontend/.env.production.local` 填好網址，`npm --prefix frontend run build`，再於 `frontend/` 執行 `npx firebase-tools deploy --only hosting --project <專案 ID>`。
 - **限制**：只有前端是自動部署；後端改了程式要在自己的電腦 `docker compose up -d --build`，migration 也手動跑。電腦關機時 API 就停了，展示前確認 Docker 與 cloudflared 都設成開機啟動。
-- **Cloudflare Tunnel**：待做（cloudflared 加進 `docker-compose.yml`，以 `TUNNEL_TOKEN` 連到 `http://api:8000`）。
+- **Cloudflare Tunnel**：`docker-compose.yml` 的 `tunnel` 服務（`cloudflare/cloudflared`，`profiles: ["tunnel"]`，平常的 `docker compose up` 不會啟動）。cloudflared 主動連出到 Cloudflare，主機不用開對外的 port，也不用另外裝 cloudflared 或 Windows 服務。
+  - Zero Trust → Networks → Tunnels 建立 tunnel（環境選 Docker），只取安裝指令裡 `--token` 後面那串，寫在專案根目錄的 `.env`（`TUNNEL_TOKEN=`，不進 git）。compose 自動讀根目錄的 `.env` 來替換 `${TUNNEL_TOKEN}`，只把這一個變數交給容器（不用 `env_file`）。
+  - 啟動：`docker compose --profile tunnel up -d`；停止也要加 `--profile tunnel`。log 出現 `Registered tunnel connection` 就是連上了，建立頁面要等連上才能按 Continue。
+  - Published application（Public Hostname）：`booking-api.herbage.dev`，Service URL `http://api:8000`（compose 的服務名稱；cloudflared 在自己的容器裡，不能寫 `localhost`）。DNS 的 CNAME 由 Cloudflare 自動建立。
+  - 驗證：`curl https://booking-api.herbage.dev/api/health` 回 200。
 
 ---
 
@@ -317,7 +321,7 @@ HTTP 409  { "code": 50005, "message": "該時段與既有預約重疊" }
 | 14 | 新增治療紀錄對話框（治療紀錄頁）；每日結帳（DB V013：`daily_settlement`、`usp_settle_daily`、`vw_daily_settlement_details`） | ✅ |
 | 15 | 客戶 LIFF 前端：第二個入口 `liff.html`，綁定與我的預約兩個畫面（見 5-7） | 前端（假資料）✅；後端 API、LIFF SDK 待做 |
 | 16 | 後端 Docker 化：`backend/Dockerfile`、`docker-compose.yml`、來源檢查 `ORIGIN_SECRET`、CI 建 image（見 4-5） | ✅（本機；推 ECR 與部署在 AWS 階段） |
-| 17 | 不用 AWS 的部署（見 4-6）：前端 Firebase Hosting + CI 自動部署、後端 Cloudflare Tunnel | 前端設定與 CD ✅（待設定 Firebase 專案與 GitHub Secrets / Variables）；Tunnel 待做 |
+| 17 | 不用 AWS 的部署（見 4-6）：前端 Firebase Hosting + CI 自動部署、後端 Cloudflare Tunnel | 前端設定與 CD ✅（待設定 Firebase 專案與 GitHub Secrets / Variables）；Tunnel ✅ |
 
 ### 本機啟動
 
@@ -424,3 +428,4 @@ API 文件：後端啟動後開 `http://localhost:8000/docs`。
 | 2026-12-14 | 客戶、員工管理、報表頁美化（見 5-3 ～ 5-5）：新增共用元件 `PersonAvatar`（姓名前的圓形頭像，取第一個字；`lib/therapistColors.ts` 加 `personColor`）與 `StatTile`（報表數字卡）。客戶列表加頭像、筆數、LINE 標籤圖示；客戶頁頁首改成大頭像 + 姓名 + 摘要（病歷號・性別・年齡・初診日），基本資料只留電話、email、生日；員工管理合併姓名與帳號、email 與電話，操作改圖示，消除水平捲動；報表的數字改成數字卡、分頁加圖示，修正退費 0 時顯示「$-0」。全域：表格表頭淡灰底、滑過的列淡藍。瀏覽器實測客戶列表、客戶頁、員工管理、報表三個分頁 |
 | 2026-12-14 | 治療紀錄頁改成一位客戶一張卡片，顯示最新一筆治療紀錄（最後補充的那一段）、未填寫堂數，可只看有未填寫的。後端新增 `GET /clients/therapy-records`（只讀 `vw_client_details`、`vw_booking_detail`，不動 DB 與 GRANT）；客戶搜尋條件抽成 `_search_conditions` 與客戶列表共用。前端：每段開頭的格式抽到 `lib/therapyRecord.ts`（`TherapyRecord` 也改用它）；寫紀錄、完課、改客戶資料後總覽跟著更新。pytest 新增 3 個（共 153 個）。瀏覽器實測：卡片、有紀錄與沒紀錄的樣子、「有未填寫」篩選、搜尋病歷號排最前、點卡片進客戶的治療紀錄頁（本機 8000 是舊 image 的容器，另開 8001 / 5174 驗證） |
 | 2026-12-14 | 前端改為可部署到 Firebase Hosting（步驟 17，見 4-6；與 AWS 方案並存）：`src/api/client.ts` 新增 `API_BASE_URL`（打包時的 `VITE_API_BASE_URL`，留白維持同源 `/api`），員工後台與 LIFF 的請求都加上這個前綴；新增 `src/env.d.ts`（`VITE_` 變數型別）、`frontend/.env.example`、`frontend/firebase.json`（SPA rewrite、`liff.html`、快取標頭）。CI 新增 `deploy-frontend` job：push main 且三個檢查通過後打包並部署到 Firebase Hosting（需設定 repo Secrets / Variables，未設定時略過）。後端程式不用改，跨網域由既有的 `CORS_ORIGINS` 放行 |
+| 2026-12-14 | Cloudflare Tunnel（步驟 17，見 4-6）：`docker-compose.yml` 新增 `tunnel` 服務（cloudflared，`profiles: ["tunnel"]`，token 從根目錄 `.env` 的 `TUNNEL_TOKEN` 帶入），對外網址 `https://booking-api.herbage.dev` → `http://api:8000`，實測 `/api/health` 回 200 |
