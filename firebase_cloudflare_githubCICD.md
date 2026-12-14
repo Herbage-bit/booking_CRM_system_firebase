@@ -374,7 +374,7 @@ GitHub repo Variables 設 `VITE_LIFF_ID`（第 5 節），push main 後 CI 重�
 |---|---|
 | 「尚未設定 LIFF ID」 | 打包時沒有 `VITE_LIFF_ID`：設 GitHub Variable 後重新部署 |
 | 「LINE 初始化失敗」 | LIFF ID 打錯，或 Endpoint URL 與開啟的網址網域不同 |
-| 「LINE 登入已過期」（一開就出現） | Scopes 沒勾 `openid`；或後端 `LINE_CHANNEL_ID` 與 LIFF 所在 channel 不同 |
+| 「LINE 登入已過期」（一開就出現） | 看 `docker compose logs api` 的原因：`LIFF 請求沒有帶 LINE ID token` = Scopes 沒勾 `openid`（勾了之後關掉頁面重開、同意授權；沒跳出同意畫面就到 LINE 的「設定 → 帳號 → 已連結的應用程式」解除連結再開）；`InvalidAudienceError` = 後端 `LINE_CHANNEL_ID` 與 LIFF 所在 channel 不同 |
 | 「未啟用 LINE 功能」 | 後端沒有 `LINE_CHANNEL_ID`，或改完沒重建容器 |
 | 「資料庫發生錯誤」 | `CLIENT_DB_CONNECTION_STRING` 沒設 / 密碼錯，或 `setup_logins.sql` 沒重跑（新 view 沒授權）；看 `docker compose logs api` |
 | 「查無符合的客戶資料」 | 電話或姓名不符；電話要與建檔時完全相同（只留數字） |

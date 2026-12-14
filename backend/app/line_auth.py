@@ -7,6 +7,7 @@
 - LINE_CHANNEL_ID 沒設定時整個功能不啟用。
 """
 
+import logging
 import re
 from typing import Any
 
@@ -20,6 +21,8 @@ _LINE_CERTS_URL = "https://api.line.me/oauth2/v2.1/certs"
 _LINE_USER_ID = re.compile(r"U[0-9a-f]{32}")
 
 _jwk_client: jwt.PyJWKClient | None = None
+
+logger = logging.getLogger(__name__)
 
 
 class LineUnavailableError(RuntimeError):
@@ -51,8 +54,13 @@ def verify_id_token(token: str) -> str | None:
             issuer=LINE_ISSUER,
             options={"require": ["exp", "iat", "iss", "aud", "sub"]},
         )
-    except (jwt.InvalidTokenError, jwt.PyJWKClientError):
-        # PyJWKClientError：token 格式錯、或 kid 不是 LINE 的公鑰（例如拿員工的 JWT 來打）
+    except (jwt.InvalidTokenError, jwt.PyJWKClientError) as exc:
+        # PyJWKClientError：token 格式錯、或 kid 不是 LINE 的公鑰（例如拿員工的 JWT 來打）。
+        # 只記原因（例如 InvalidAudienceError、ExpiredSignatureError），不記 token 本身
+        logger.warning("LINE ID token 驗證失敗：%s: %s", type(exc).__name__, exc)
         return None
     sub = claims.get("sub")
-    return sub if isinstance(sub, str) and _LINE_USER_ID.fullmatch(sub) else None
+    if not (isinstance(sub, str) and _LINE_USER_ID.fullmatch(sub)):
+        logger.warning("LINE ID token 的 sub 不是 LINE userId 格式")
+        return None
+    return sub

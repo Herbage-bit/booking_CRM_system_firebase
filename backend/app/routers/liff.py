@@ -7,6 +7,7 @@
 - LINE_CHANNEL_ID 沒設定時一律 404。
 """
 
+import logging
 from datetime import datetime
 from typing import Annotated
 
@@ -17,6 +18,7 @@ from ..deps import bearer_token
 from ..schemas import LiffBindRequest
 
 router = APIRouter(prefix="/liff", tags=["客戶（LINE LIFF）"])
+logger = logging.getLogger(__name__)
 
 LIFF_DISABLED = "未啟用 LINE 功能"
 LINE_INVALID = "LINE 登入已過期，請關閉頁面後重新開啟"
@@ -28,6 +30,8 @@ def get_line_id(authorization: Annotated[str | None, Header()] = None) -> str:
         raise HTTPException(status_code=404, detail=LIFF_DISABLED)
     token = bearer_token(authorization)
     if token is None:
+        # 前端拿不到 ID token 時（例如 LIFF 的 Scopes 沒勾 openid）不會帶 Authorization
+        logger.warning("LIFF 請求沒有帶 LINE ID token")
         raise HTTPException(status_code=401, detail=LINE_INVALID)
     try:
         line_id = line_auth.verify_id_token(token)
