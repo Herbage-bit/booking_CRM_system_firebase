@@ -48,7 +48,7 @@ flowchart TD
 |角色|login|user|role|權限|
 |---|---|---|---|---|
 |系統管理員、員工|booking_app_api|app_api|role_app|員工後台用到的 view / function（`SELECT`）與 SP（`EXECUTE`）；員工可讀取所有預約與業績、可替任何員工開設時段、約課、取消（櫃台代約）。管理員限定的操作（員工管理）由後端與 SP 檢查職位|
-|客戶|booking_client_api|client_api|role_client|綁定 LINE 帳號（`usp_bind_client_line`）；查自己已預約的課（`vw_client_booking_check`）；`dbo.client` 有 RLS，只看得到自己的列|
+|客戶|booking_client_api|client_api|role_client|綁定 LINE 帳號（`usp_bind_client_line`）；查自己已預約的課（`vw_client_booking_check`）；查是否已綁定（`vw_client_line_profile`）；`dbo.client` 有 RLS，只看得到自己的列|
 
 - 建立腳本：`db/security/setup_logins.sql`（密碼以 sqlcmd 變數傳入、不進 git）。login 是整台伺服器共用，名稱帶專案前綴 `booking_`。管理員與員工共用 `app_api`：兩者的差別已由後端與 SP 擋下，資料庫帳號再分開只是重複防守，後端還得依登入者切換連線池。
 
@@ -296,7 +296,8 @@ daily_settlement{
      - 營收歸屬分院：~~新增 `client_purchased.clinic_id`~~ 不需要了。V011 起客戶依分院隔離、所屬分院不能改，購買的分院就是 `client.clinic_visit`，營收直接以它歸屬。
      - 退費金額：~~新增 `client_purchased.refund_amount`~~ 不需要了。退費規則簡化為一律全額退，`usp_refund` 只讓一堂都還沒上過的購買退費（50805），退費金額就是售價。
    - `vw_daily_settlement_details`：每日結帳紀錄，「一間分院一天一列」，含分院名稱、結帳員工姓名與實收（系統金額 − 短少）。當天的明細與合計不另開 view：明細讀 `vw_client_purchased`、合計讀 `vw_revenue_detail` ✅ 已完成
-   - `vw_client_booking_check`：客戶（LINE LIFF）查自己已預約的課，「一筆預約一列」，建在 `vw_booking_detail` 上再 join `client` 取 `line_id`；只放日期時間、分院（時段所在分院）、療程名稱、治療師與 `booking_id`，不含治療紀錄、抽成、價格。後端一律以 `WHERE line_id = ?` 篩選，只授權給 `role_client` ✅ 已完成（DB；後端 LIFF API 與前端待做）
+   - `vw_client_booking_check`：客戶（LINE LIFF）查自己已預約的課，「一筆預約一列」，建在 `vw_booking_detail` 上再 join `client` 取 `line_id`；只放日期時間、分院（時段所在分院）、療程名稱、治療師與 `booking_id`，不含治療紀錄、抽成、價格。後端一律以 `WHERE line_id = ?` 篩選，只授權給 `role_client` ✅ 已完成
+   - `vw_client_line_profile`：客戶（LINE LIFF）開頁面時判斷是否已綁定，「一筆 client 一列」，只放 `line_id`、姓名、所屬分院，不含電話等個資。後端以 `WHERE line_id = ?` 篩選，查不到 = 還沒綁定，只授權給 `role_client` ✅ 已完成
    - 判斷原則：參數只用來篩選結果就用 view；SP 與報表要共用的規則，或參數會影響計算過程（例如業績的日期區間），才用 function。
    - 含商業規則的計算以 inline table-valued function 撰寫，規則只在 DB 定義一次，SP 與報表共用：
      1. fn_get_used_session_count: 某筆購買紀錄的已用堂數（booked、completed 扣堂；no_show、canceled 不扣），`vw_client_purchased` 以此計算剩餘堂數 ✅ 已完成

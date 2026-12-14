@@ -22,7 +22,7 @@ OTHER_CLINIC = "不能查詢或操作其他分院的資料"
 POSITION_ADMIN = 1
 
 
-def _bearer_token(authorization: str | None) -> str | None:
+def bearer_token(authorization: str | None) -> str | None:
     if not authorization:
         return None
     scheme, _, token = authorization.partition(" ")
@@ -33,7 +33,7 @@ def get_current_employee(
     authorization: Annotated[str | None, Header()] = None,
     x_dev_employee_id: Annotated[int | None, Header()] = None,
 ) -> int:
-    token = _bearer_token(authorization)
+    token = bearer_token(authorization)
     if token is not None:
         # 只收員工的 token（aud = employee）；之後的客戶 token 拿來打員工 API 一律 401
         claims = auth.decode_token(token, audience=auth.AUDIENCE_EMPLOYEE)

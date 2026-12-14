@@ -13,7 +13,7 @@ from .config import settings
 from .deps import get_operator
 from .errors import BusinessError, business_error_handler
 from .routers import auth as auth_router
-from .routers import bookings, clients, employees, masters, purchases, reports, settlements
+from .routers import bookings, clients, employees, liff, masters, purchases, reports, settlements
 
 logging.basicConfig(level=logging.INFO)
 
@@ -75,7 +75,7 @@ def health():
     return {"status": "ok", "auth_mode": settings.auth_mode}
 
 
-# /auth/login 與 /health 不需要登入；其他 API（包括讀取）一律要登入，沒有 token 或已離職回 401。
+# /auth/login 與 /health 不需要登入（/liff 用客戶的 LINE 身分，見下方）；其他 API（包括讀取）一律要登入，沒有 token 或已離職回 401。
 # 各 API 另外以 CurrentOperator 取得操作者（分院隔離、傳給 SP 的 @operator）；
 # FastAPI 在同一個 request 內只執行一次同一個 dependency，所以只查一次員工資料
 app.include_router(auth_router.router, prefix="/api")
@@ -91,3 +91,6 @@ _data_routers = (
 )
 for _router in _data_routers:
     app.include_router(_router, prefix="/api", dependencies=_login_required)
+
+# 客戶（LINE LIFF）：不用員工登入，各 API 以 LINE ID token 取得 line_id（routers/liff.py）
+app.include_router(liff.router, prefix="/api")

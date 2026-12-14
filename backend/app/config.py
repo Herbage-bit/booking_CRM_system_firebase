@@ -12,6 +12,10 @@ class Settings(BaseSettings):
         "Driver={ODBC Driver 18 for SQL Server};Server=localhost;Database=booking_sys;"
         "Trusted_Connection=yes;TrustServerCertificate=yes;"
     )
+    # 客戶（LINE LIFF）API 用的連線：UID=booking_client_api（受 dbo.client 的 RLS 限制，見 db/repeatable/rls/rls_client.sql）。
+    # 留白 = 沿用 db_connection_string（本機 Windows 驗證、CI 的 sa 不受 RLS 限制，靠後端的 WHERE line_id = ? 篩選）；
+    # 對外開放時一定要設，多一層資料庫的保護
+    client_db_connection_string: str = ""
     # 預設不是 dev：沒有設定 .env 時，開發用的操作者 header 不會生效
     auth_mode: str = "jwt"
     # 簽 JWT 的金鑰，至少 32 字元；不進 git（本機放 .env，上 AWS 放 SSM Parameter Store）。
@@ -27,6 +31,9 @@ class Settings(BaseSettings):
     # 接受哪些網域的 Google 帳號（逗號分隔）。Google Workspace 帳號看 ID token 的 hd；
     # 一般帳號（沒有 hd）只接受 gmail.com，其他信箱的歸屬不由 Google 管理
     google_allowed_domains: str = "gmail.com"
+    # LINE Login channel 的 Channel ID（LIFF 建在這個 channel 底下）。客戶的 LINE ID token 的 aud 要等於它。
+    # 留白 = 不啟用：/api/liff/... 一律回 404。不是機密（Channel secret 用不到，不要放）
+    line_channel_id: str = ""
     # CloudFront 轉給後端時帶的密碼 header（X-Origin-Verify）。有設定時，沒帶或不符的請求一律 403，
     # 擋掉繞過 CloudFront 直接連 EC2 的請求（CloudFront 的 IP 範圍所有 distribution 共用，只限 IP 不夠）。
     # 留白 = 不檢查（本機開發）。上 AWS 放 SSM Parameter Store，與 CloudFront origin 的自訂 header 相同

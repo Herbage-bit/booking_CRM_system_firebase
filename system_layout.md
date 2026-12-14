@@ -28,9 +28,11 @@ tibame_finalProject/
 │  │  ├─ config.py           讀 .env（連線字串、AUTH_MODE）
 │  │  ├─ db.py               pyodbc 連線、查詢 / 呼叫 SP 的共用函式
 │  │  ├─ errors.py           SP 錯誤代碼 → HTTP 回應
+│  │  ├─ line_auth.py        客戶（LINE LIFF）：驗證 LINE ID token、取得 line_id
 │  │  ├─ deps.py             目前操作者（開發模式讀 header；之後換 JWT）
 │  │  ├─ schemas.py          Pydantic 請求模型（回應直接回傳 view 的欄位）
-│  │  └─ routers/            auth、masters、employees（員工管理）、bookings、clients、purchases（退費）、reports
+│  │  └─ routers/            auth、masters、employees（員工管理）、bookings、clients、purchases（退費）、reports、settlements、
+│  │                         liff（客戶，LINE ID token）
 │  ├─ tests/                 pytest（錯誤代碼解析、讀取與不會寫入的 API）
 │  ├─ requirements.txt       執行期套件（Docker image 只裝這份），全部鎖定版本（含間接依賴）；升級時跑過 pytest 再用 pip freeze 更新
 │  ├─ requirements-dev.txt   pytest 等開發用套件（先 -r requirements.txt），本機 venv 與 CI 裝這份
@@ -53,7 +55,7 @@ tibame_finalProject/
 │  │  ├─ App.tsx             版面（選單、分院切換、操作者切換）與路由
 │  │  ├─ main.tsx
 │  │  └─ liff/               客戶（LINE LIFF）頁面：main.tsx、LiffApp（綁定 / 我的預約）、api.ts（型別與 /api/liff 呼叫）、
-│  │                         mock.ts（開發用假資料）、identity.ts（LINE ID token，尚未接 LIFF SDK）
+│  │                         mock.ts（開發用假資料）、identity.ts（LIFF SDK 初始化、LINE ID token）
 │  ├─ liff.html              客戶入口（與 index.html 分開打包）
 │  ├─ vite.config.ts         開發時 /api 代理到後端 :8000；兩個入口（index.html、liff.html）
 │  ├─ firebase.json          Firebase Hosting：發布 dist、SPA rewrite、快取標頭（見 4-6）
@@ -93,6 +95,7 @@ tibame_finalProject/
 - SP 的 OUTPUT 參數：pyodbc 不支援，改用一個 batch：`DECLARE @id BIGINT; EXEC dbo.usp_create_booking ..., @booking_id = @id OUTPUT; SELECT @id;`
 - ODBC 連線預設 `QUOTED_IDENTIFIER ON`，不會遇到 sqlcmd 的那個問題。
 - 讀取只 `SELECT` view / function，不碰 base table（為階段 3 只授權 view 做準備）。
+- 客戶（LINE LIFF）的 API 用另一條連線 `CLIENT_DB_CONNECTION_STRING`（`booking_client_api`）：`db.run_client` / `db.call_client_procedure` 在同一個 batch 先 `sp_set_session_context`（`line_id`，唯讀）再查詢，`dbo.client` 的 RLS 依這個值過濾。留白時沿用 `DB_CONNECTION_STRING`（本機 Windows 驗證、CI 的 sa；`booking_app_api` 沒有客戶端 view 的權限，會回 500），對外開放時一定要設。查詢仍一律加 `WHERE line_id = ?`。
 
 ### 4-2. 錯誤處理
 
@@ -124,14 +127,15 @@ HTTP 409  { "code": 50005, "message": "該時段與既有預約重疊" }
   - 寫入：SP 不檢查操作者的分院，由後端在呼叫 SP 前擋。對既有資料的寫入（改客戶、購課、退費、約課、改期、換療程、改狀態、寫治療紀錄）非管理員先查一次，不存在或其他分院一律 404；管理員不先查，不存在時仍由 SP 回原本的錯誤代碼（例如 50101）。建立客戶的 `clinic_visit`、開時段（含批次，整批擋）與改期的治療師必須是自己的分院，否則 403。已由 SP 擋下、不另外檢查的：約課的客戶要屬於時段的分院（50111）、購買紀錄要屬於該客戶（50105、50306）、已預約的時段只能改派給客戶所屬分院的治療師（50212）。
   - 續課率的 `clinic_id` 以客戶的所屬分院篩選（`fn_rebuy_rate` 第 4 個參數），`overall` 與 `by_employee` 都套用。
 - `deps.get_current_employee()`：先讀 `Authorization: Bearer`；`AUTH_MODE=dev` 時，沒帶 token 的請求另外接受 header `X-Dev-Employee-Id`（給 pytest 與 curl；前端一律走登入）。正式環境不可設為 dev。
-  - 驗證 token 時一定要 `aud = employee`（`auth.decode_token` 的 `audience` 是必填參數）；沒有 `aud` 或 `aud` 不符都回 401。預留給之後 LINE LIFF 的客戶 token（`aud = client`）：客戶 token 的 `sub` 是客戶，不能被員工 API 當成 `employee_id`。加上 `aud` 之前簽的 token 會失效，員工重新登入一次即可。
+  - 驗證 token 時一定要 `aud = employee`（`auth.decode_token` 的 `audience` 是必填參數）；沒有 `aud` 或 `aud` 不符都回 401。客戶（LINE LIFF）不發我們自己的 token，直接用 LINE 的 ID token（ES256、`aud` = LINE Channel ID），員工 API 驗證不過；員工的 JWT 打 `/api/liff` 也驗證不過（見下一點）。加上 `aud` 之前簽的 token 會失效，員工重新登入一次即可。
+- **客戶（LINE LIFF）**：`/api/liff/...` 不用員工登入，`routers/liff.py` 的 `get_line_id` 讀 `Authorization: Bearer <LINE ID token>`（前端 `liff.getIDToken()`），由 `app/line_auth.py` 驗證：LINE 的公鑰（JWKS，依 `kid` 取用並快取）、ES256、`iss = https://access.line.me`、`aud = LINE_CHANNEL_ID`、到期時間，`sub`（LINE userId，`U` + 32 個十六進位字元）就是 `line_id`。不呼叫 LINE 的 verify API、用不到 Channel secret。前端不送 `line_id`。`LINE_CHANNEL_ID` 留白時一律 404；token 無效或過期 401「LINE 登入已過期，請關閉頁面後重新開啟」；連不上 LINE 取公鑰 503。`X-Dev-Employee-Id` 在這裡無效。
 - 已離職：token 到期前仍有效，但寫入時各 SP 會檢查操作者在職；`GET /auth/me` 也依在職判斷，前端重新整理時就會回到登入頁。
 - 前端：token 存 `localStorage`（`crm.token`），每個請求帶 `Authorization`；任何 API 回 401 就清掉 token、回到登入頁並顯示原因。沒登入時任何網址都顯示登入頁，登入後停留在原本的網址。
 - seed 員工的開發用密碼寫在 `db/seed/seed_mock_data.sql` 開頭（只存 bcrypt hash）。
 
 ### 4-4. API 清單
 
-全部以 `/api` 開頭。已完成的標 ✅。另有 `GET /health`（檢查資料庫連線，不需登入）。除了 `/auth/login`、`/health`，都要登入，並依操作者的分院隔離資料（4-3）。
+全部以 `/api` 開頭。已完成的標 ✅。另有 `GET /health`（檢查資料庫連線，不需登入）。除了 `/auth/login`、`/health` 與客戶的 `/liff/...`（LINE ID token，見 4-3），都要登入，並依操作者的分院隔離資料（4-3）。
 
 | Method | 路徑 | 對應 DB 物件 | 說明 |
 |---|---|---|---|
@@ -174,6 +178,9 @@ HTTP 409  { "code": 50005, "message": "該時段與既有預約重疊" }
 | GET | `/settlements/day` | `vw_client_purchased`、`vw_revenue_detail`、`vw_daily_settlement_details` | 每日結帳：`?on`（日期，必填）`&clinic_id`（管理員必填，其他人是自己的分院）。回傳當天的購買與退費明細 `items`（退費記負數，認列在退費時間）、合計 `total`（`sales`、`refunds`、`net`，與營收報表同一套規則）、結帳紀錄 `settlement`（還沒結帳為 null） | ✅
 | GET | `/settlements` | `vw_daily_settlement_details` | 結帳紀錄，新到舊：`?clinic_id&from&to`（結帳日，前含後不含）`&limit`（預設 90） | ✅
 | POST | `/settlements` | `usp_settle_daily` | 結帳：`clinic_id`、`settled_on`、`short_amount`（0 = 金額無誤，> 0 = 短少）；系統金額由 SP 計算。一天只能結一次（51305）、不能結今天以後（51303）；非管理員只能結自己的分院（403）；回 201 與結帳紀錄 | ✅
+| GET | `/liff/me` | `vw_client_line_profile` | 客戶（LINE ID token）：這個 LINE 綁了哪些客戶資料，`bound`、`client_name`、`clinic_names`（依分院編號）；`bound = false` 時前端顯示綁定畫面 | ✅
+| POST | `/liff/bind` | `usp_bind_client_line` | 客戶綁定：`phone`、`client_name`（各最多 20 字）→ `bound_count`；`line_id` 由 token 取得。錯誤 514xx 回 409 | ✅
+| GET | `/liff/bookings` | `vw_client_booking_check` | 客戶已預約、還沒開始的課（`started_at >= 現在`），依時間排序；不回傳 `line_id`、`client_id` | ✅
 
 ### 4-5. Docker
 
@@ -197,7 +204,7 @@ HTTP 409  { "code": 50005, "message": "該時段與既有預約重疊" }
 - **前端連 API 的方式**：Firebase Hosting 的 rewrite 只能轉給 Cloud Functions / Cloud Run，不能把 `/api` 轉到外部網址（redirect 不會帶著 POST 與 `Authorization`），所以前端改成直接連 API 網址，跨網域呼叫。`src/api/client.ts` 的 `API_BASE_URL`（取自 `VITE_API_BASE_URL`，只寫到網域、不含 `/api`）加在每個請求前面，LIFF（`src/liff/api.ts`）共用同一個值；留白 = 同源 `/api`（本機 Vite 代理、AWS 的 CloudFront）。
 - **CORS**：後端 `CORS_ORIGINS` 填前端網址（例如 `https://<專案>.web.app,https://<專案>.firebaseapp.com`，有自訂網域也要加）。token 放在 `Authorization` header、不用 cookie，不需要 `allow_credentials`；每個帶 token 的請求會先有一次 OPTIONS 預檢。
 - **後端設定**：`AUTH_MODE=jwt`（tunnel 是公開網路，`dev` 會讓任何人以 `X-Dev-Employee-Id` 冒充員工）；`ORIGIN_SECRET` 留白（那是 CloudFront 帶的 header，瀏覽器直連時帶不了，寫進前端等於公開）。
-- **Google 登入 / LIFF**：Google OAuth client 的「已授權的 JavaScript 來源」加上 Firebase 網址；LIFF 的 Endpoint URL 設為 `https://<前端網址>/liff.html`（Firebase 本來就是 HTTPS）。
+- **Google 登入 / LIFF**：Google OAuth client 的「已授權的 JavaScript 來源」加上 Firebase 網址；LIFF 的 Endpoint URL 設為 `https://<前端網址>/liff.html`（Firebase 本來就是 HTTPS），Scopes 要勾 `openid`（否則拿不到 ID token）。後端 `LINE_CHANNEL_ID` 填 LINE Login channel 的 Channel ID，`CLIENT_DB_CONNECTION_STRING` 用 `booking_client_api`；GitHub Variables 的 `VITE_LIFF_ID` 填 LIFF ID。
 - **`frontend/firebase.json`**：發布 `dist`；`/liff`、`/liff/**` → `liff.html`，其他路徑 → `index.html`（員工後台用 `BrowserRouter`，重新整理任何頁面都要回到 index.html）；已存在的檔案優先於 rewrite，所以 `/liff.html` 直接回傳。`/assets/**`（檔名帶 hash）快取一年，HTML 設 `no-cache`，部署後馬上拿到新版。
 - **CD**（`ci.yml` 的 `deploy-frontend`）：push main、前端 / 資料庫與後端 / Docker 三個檢查都通過後，以 repo Variables 的 `VITE_API_BASE_URL`、`VITE_LIFF_ID` 打包，用 `FirebaseExtended/action-hosting-deploy` 部署到 live channel。PR 不部署；沒設 `FIREBASE_PROJECT_ID` 時整個 job 略過；`VITE_API_BASE_URL` 不是 `https://` 開頭就擋下。需要 Secrets `FIREBASE_SERVICE_ACCOUNT`（service account 金鑰 JSON）與 Variables `FIREBASE_PROJECT_ID`、`VITE_API_BASE_URL`、`VITE_LIFF_ID`。`VITE_` 的值會寫進前端 JS，本來就公開，放 Variables。
 - **手動部署**（第一次或不經 CI）：複製 `frontend/.env.example` 為 `frontend/.env.production.local` 填好網址，`npm --prefix frontend run build`，再於 `frontend/` 執行 `npx firebase-tools deploy --only hosting --project <專案 ID>`。
@@ -295,9 +302,9 @@ HTTP 409  { "code": 50005, "message": "該時段與既有預約重疊" }
 - 只有兩個畫面，不用路由（也不用網址子路徑：CloudFront 對找不到的路徑會回員工後台的 `index.html`）：
   - **綁定**（`GET /me` 回 `bound = false` 時）：輸入電話與姓名 → `POST /bind`（`usp_bind_client_line`）。電話送出前只留數字；錯誤顯示後端訊息（51404 等）。
   - **我的預約**：「〇〇〇 您好」與本人有資料的分院；即將到來的預約卡片（日期、時間、療程、分院、治療師），今天的標「今天」；提示更改或取消請聯絡診所。
-- 預計的後端 API（`routers/liff.py`，尚未實作；型別在 `src/liff/api.ts`）：`GET /api/liff/me`（`bound`、`client_name`、`clinic_names`）、`POST /api/liff/bind`（`phone`、`client_name` → `bound_count`）、`GET /api/liff/bookings`（`vw_client_booking_check`，只回還沒開始的）。請求帶 LINE ID token（`Authorization: Bearer`），`line_id` 由後端驗證後取得，前端不送。`GET /me` 需要讀客戶自己的 `client` 資料，目前沒有對應的 view，做後端時要新增。
-- 後端還沒做：開發模式預設用 `mock.ts` 的假資料（測試帳號 0912345678／王小明，頁尾可重設綁定）；設 `VITE_LIFF_MOCK=false` 改打後端。正式打包一律打後端。
-- 還沒接 LIFF SDK（`@line/liff`）：LINE 只能開 HTTPS 的公開網址，部署後再接（`identity.ts` 寫了步驟）。
+- 後端 API（`routers/liff.py`，見 4-4；型別在 `src/liff/api.ts`）：`GET /api/liff/me`、`POST /api/liff/bind`、`GET /api/liff/bookings`。請求帶 LINE ID token（`Authorization: Bearer`），`line_id` 由後端驗證後取得，前端不送。
+- **LIFF SDK**（`@line/liff`，`identity.ts`）：`main.tsx` 啟動時呼叫 `startLiff()`（`liff.init`，`VITE_LIFF_ID`），與畫面同時開始，第一個請求會等初始化完成才送出（期間顯示載入中）；初始化失敗或沒設 LIFF ID 時，請求以那個錯誤失敗，畫面顯示「無法載入資料」與訊息。在 LINE 以外的瀏覽器開啟時沒登入，導到 LINE 登入後回到原頁。ID token 約 1 小時過期：外部瀏覽器自動重新登入；LINE 裡照樣送出，後端 401 時提示關閉頁面重新開啟。
+- 開發模式預設用 `mock.ts` 的假資料（測試帳號 0912345678／王小明，頁尾可重設綁定），不初始化 LIFF；設 `VITE_LIFF_MOCK=false` 改打後端，但 LINE 登入只能在 Endpoint URL（正式網址）完成，本機實際上只能用假資料。正式打包一律打後端。
 
 ---
 
@@ -319,9 +326,9 @@ HTTP 409  { "code": 50005, "message": "該時段與既有預約重疊" }
 | 10 | 分院資料隔離：後端依登入者的分院篩選與擋寫入，不相信前端傳的 `clinic_id`；管理員看全部分院 | ✅ |
 | 11 | 員工管理（只限管理員）：員工列表、新增（設定初始密碼）、編輯（轉調分院、登記離職）、重設密碼 | ✅ |
 | 12 | Google 登入（白名單 = 員工 email），`GOOGLE_CLIENT_ID` 留白時不啟用 | ✅（尚未啟用） |
-| 13 | 資料庫帳號：login `booking_app_api` / user `app_api`（員工後台，只授權後端用到的 view / function / SP）、login `booking_client_api` / user `client_api`（LIFF，尚未授權）；後端改用 `booking_app_api` 連線 | ✅（本機；AWS 部署時再建） |
+| 13 | 資料庫帳號：login `booking_app_api` / user `app_api`（員工後台，只授權後端用到的 view / function / SP）、login `booking_client_api` / user `client_api`（LIFF，受 RLS 限制）；後端改用 `booking_app_api` 連線 | ✅（本機；AWS 部署時再建） |
 | 14 | 新增治療紀錄對話框（治療紀錄頁）；每日結帳（DB V013：`daily_settlement`、`usp_settle_daily`、`vw_daily_settlement_details`） | ✅ |
-| 15 | 客戶 LIFF 前端：第二個入口 `liff.html`，綁定與我的預約兩個畫面（見 5-7） | 前端（假資料）✅；後端 API、LIFF SDK 待做 |
+| 15 | 客戶 LIFF：第二個入口 `liff.html`，綁定與我的預約兩個畫面（見 5-7）；後端 `/api/liff`（LINE ID token、`booking_client_api` + RLS）；LIFF SDK | ✅（待在 LINE 裡實測） |
 | 16 | 後端 Docker 化：`backend/Dockerfile`、`docker-compose.yml`、來源檢查 `ORIGIN_SECRET`、CI 建 image（見 4-5） | ✅（本機；推 ECR 與部署在 AWS 階段） |
 | 17 | 不用 AWS 的部署（見 4-6）：前端 Firebase Hosting + CI 自動部署、後端 Cloudflare Tunnel | 前端設定與 CD ✅（待設定 Firebase 專案與 GitHub Secrets / Variables）；Tunnel ✅ |
 
@@ -433,3 +440,4 @@ API 文件：後端啟動後開 `http://localhost:8000/docs`。
 | 2026-12-14 | Cloudflare Tunnel（步驟 17，見 4-6）：`docker-compose.yml` 新增 `tunnel` 服務（cloudflared，`profiles: ["tunnel"]`，token 從根目錄 `.env` 的 `TUNNEL_TOKEN` 帶入），對外網址 `https://booking-api.herbage.dev` → `http://api:8000`，實測 `/api/health` 回 200 |
 | 2026-12-14 | 步驟 17 定為支線：只在 `feature/firebase-cloudflare-tunnel`，不合併回 main。`ci.yml` 的 push 觸發加上這個分支，`deploy-frontend` 改成只在 push 這個分支時部署（push main 不部署）；文件改成同樣的說法 |
 | 2026-12-14 | 步驟 17 移到獨立 repo `Herbage-bit/booking_CRM_system_firebase`（原專案 `Herbage-bit/booking_CRM_system` 不含這些改動，Secrets / Actions 也不受影響）：`ci.yml` 改回只在 push main 時觸發與部署；remote 加上 `upstream` 指向原專案（停用 push），原專案的新功能以 `git merge upstream/main` 帶進來 |
+| 2026-12-14 | 客戶 LIFF 串接（步驟 15，見 4-3、4-4、5-7；只做在這個 repo，原專案沒有）：DB 新增 `vw_client_line_profile`（已綁 LINE 的客戶資料，`GET /me` 用），`setup_logins.sql` 授權給 `role_client`。後端新增 `app/line_auth.py`（以 LINE 的 JWKS 驗證 ES256 的 ID token，`aud` = `LINE_CHANNEL_ID`）、`routers/liff.py`（`/me`、`/bind`、`/bookings`），`db.py` 新增 `run_client` / `call_client_procedure`（`CLIENT_DB_CONNECTION_STRING` + 同一個 batch 的 `sp_set_session_context`）；`deps._bearer_token` 改名 `bearer_token` 共用。設定新增 `LINE_CHANNEL_ID`、`CLIENT_DB_CONNECTION_STRING`。前端安裝 `@line/liff`，`identity.ts` 初始化 LIFF、外部瀏覽器導向 LINE 登入、取 ID token。pytest 新增 `test_liff.py` 16 個（共 174 個）：token 無效 / 過期 / 別的 channel、員工 token 與 LINE token 互相不能用、未綁定、已綁定的資料與預約只有本人、綁定被擋（51404、51406）不改資料。以 `EXECUTE AS USER = 'client_api'` 實測 RLS：不加 WHERE 也只看得到自己的 1 列（dbo 看得到 16 列）。`tsc -b`、`oxlint`、build 通過；還沒在 LINE 裡實測 |

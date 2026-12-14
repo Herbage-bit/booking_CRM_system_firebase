@@ -169,3 +169,12 @@ class EmployeeUpdate(EmployeeBase):
 
 class PasswordReset(BaseModel):
     password: NewPassword
+
+
+# ---------- 客戶（LINE LIFF）----------
+class LiffBindRequest(BaseModel):
+    """usp_bind_client_line 的 @phone、@client_name（長度對應 client 表）。空白與比對由 SP 檢查（514xx）；
+    line_id 不在這裡：由後端驗證 LINE ID token 取得"""
+
+    phone: str = Field(max_length=20)
+    client_name: str = Field(max_length=20)

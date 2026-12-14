@@ -1,9 +1,9 @@
 /**
  * 客戶（LINE LIFF）呼叫的 API。與員工後台的 src/api/client.ts 分開：
  * - 員工帶的是登入取得的 JWT（localStorage），401 會導回員工登入頁；客戶帶的是 LINE 的 ID token，沒有登入頁。
- * - 後端的 /api/liff/... 還沒做：開發模式預設用 mock.ts 的假資料（見 USE_MOCK）。
+ * - 開發模式預設用 mock.ts 的假資料（見 USE_MOCK）；LINE 登入只能在 LIFF 的 Endpoint URL（正式網址）完成。
  *
- * 預計的後端 API（routers/liff.py，用 client_db 連線；line_id 由後端驗證 ID token 取得，不由前端傳）：
+ * 後端 API（backend/app/routers/liff.py，以客戶的資料庫帳號連線；line_id 由後端驗證 ID token 取得，不由前端傳）：
  *   GET  /api/liff/me        → LiffProfile                 這個 LINE 綁了哪些客戶資料
  *   POST /api/liff/bind      ← BindInput → BindResult       usp_bind_client_line
  *   GET  /api/liff/bookings  → LiffBooking[]                vw_client_booking_check，只回還沒開始的，依時間排序

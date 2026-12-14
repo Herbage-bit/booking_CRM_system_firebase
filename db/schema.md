@@ -279,6 +279,7 @@ stateDiagram-v2
 | `vw_daily_settlement_details` | 每日結帳紀錄，一間分院一天一列，含分院名稱、結帳員工姓名（`settled_operator_name`）與實收（`actual_amount` = 系統金額 − 短少）。後端以 `WHERE clinic_id = ? ORDER BY settled_on DESC` 查詢 | 已完成 |
 | `usp_bind_client_line` | 客戶在 LINE LIFF 綁定 LINE 帳號：`@line_id`（後端驗證 LINE ID token 後傳入）、`@phone`、`@client_name`，`@bound_count` 回傳屬於這個 LINE 的客戶資料筆數。電話 + 姓名雙重比對，綁定本人在**所有營業中分院**的資料（電話為 NULL 的比對不到）；全有或全無：任一筆已綁其他 LINE（51405）、或這個 LINE 已綁給其他人（51406）就整筆擋下，同一個 LINE 重綁不算錯。客戶本人操作，沒有 `@operator`、不寫 `booking_log`。只授權給 `role_client` | 已完成 |
 | `vw_client_booking_check` | 客戶（LINE LIFF）查自己已預約（`booked`）的課，一筆預約一列：`booking_id`、`line_id`、客戶、時段所在分院、療程名稱、治療師、起訖時間、預約時間。建在 `vw_booking_detail` 上再 join `client` 取 `line_id`；不含 `therapy_record`、`commission_rate`、價格。view 本身含所有客戶，後端一律以 `WHERE line_id = ?` 篩選（本人各分院的預約都查得到），只顯示即將到來的課時另加 `started_at >= 現在`。只授權給 `role_client`（`line_id` 是 LIFF 篩選的依據，員工端的 view 仍不輸出） | 已完成 |
+| `vw_client_line_profile` | 客戶（LINE LIFF）開頁面時判斷是否已綁定：已綁 LINE 的客戶資料，一筆 client 一列（本人在各分院各一筆）：`line_id`、`client_name`、`clinic_id`（= `clinic_visit`）、`clinic_name`。不含電話、email、生日。後端以 `WHERE line_id = ?` 篩選，查不到 = 還沒綁定（`GET /api/liff/me`）。只授權給 `role_client` | 已完成 |
 
 基本資料 view（`vw_*_details`）：base table 不開放讀取，下拉選單與列表一律讀 view。欄位逐一列出、不用 `SELECT *`：view 的欄位在建立時就固定，table 新增欄位不會自動出現；刪除或改名欄位時，重跑 view 會直接報錯，部署時就能發現。table 新增欄位時，要判斷是否加進對應的 view（例如 `line_id`、`password_hash` 刻意不放）。
 
@@ -304,7 +305,7 @@ stateDiagram-v2
 | login | user | role | 誰用 | 權限 |
 |---|---|---|---|---|
 | `booking_app_api` | `app_api` | `role_app` | 員工後台（管理員 + 員工） | 後端直接用到的 view 與 `fn_rebuy_rate` 的 `SELECT`、所有 SP 的 `EXECUTE` |
-| `booking_client_api` | `client_api` | `role_client` | 客戶（LINE LIFF） | `vw_client_booking_check`（`SELECT`）、`usp_bind_client_line`（`EXECUTE`）；`dbo.client` 有 RLS，只看得到自己的列（見下方） |
+| `booking_client_api` | `client_api` | `role_client` | 客戶（LINE LIFF） | `vw_client_booking_check`、`vw_client_line_profile`（`SELECT`）、`usp_bind_client_line`（`EXECUTE`）；`dbo.client` 有 RLS，只看得到自己的列（見下方） |
 
 - login 是整台伺服器共用（同一台 SQL Server 上的其他資料庫也看得到），名稱帶專案前綴 `booking_`，避免和其他專案的 login 撞名；user 是資料庫內的名稱，不加前綴。後端連線字串的 `UID` 填 login 名稱。
 - 管理員與員工共用 `app_api`：兩者的差別由後端（`deps.py` 重查職位）與 SP（檢查 `@operator` 的職位）擋，資料庫帳號再分開只是重複防守，後端還得依登入者切換連線池。

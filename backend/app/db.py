@@ -18,9 +18,9 @@ class DatabaseError(Exception):
     """非業務錯誤的資料庫錯誤；訊息只寫 log，不回給前端。"""
 
 
-def _connect() -> pyodbc.Connection:
+def _connect(connection_string: str) -> pyodbc.Connection:
     # autocommit：transaction 由 SP 自己管理
-    return pyodbc.connect(settings.db_connection_string, autocommit=True)
+    return pyodbc.connect(connection_string, autocommit=True)
 
 
 def _rows(cursor: pyodbc.Cursor) -> list[dict[str, Any]]:
@@ -34,7 +34,24 @@ def run(sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
     會讀完所有結果集：SP 的錯誤有時要讀到後面的結果集才會丟出來。
     SP 的自訂錯誤轉成 BusinessError，其他錯誤轉成 DatabaseError。
     """
-    conn = _connect()
+    return _execute(settings.db_connection_string, sql, params)
+
+
+# 客戶（LINE LIFF）：告訴資料庫目前是哪位客戶，dbo.client 的 RLS 依這個值過濾（db/repeatable/rls/rls_client.sql）。
+# 一定要和查詢在同一個 batch：連線池重複使用連線時會清掉 session context，分開執行可能用到別的連線。
+# @read_only = 1：同一條連線之後不能再改成別的 line_id
+_CLIENT_CONTEXT = "SET NOCOUNT ON; EXEC sp_set_session_context @key = N'line_id', @value = ?, @read_only = 1; "
+
+
+def run_client(line_id: str, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+    """以客戶的身分執行（連線用 client_db_connection_string）；其餘同 run。
+    呼叫端照樣要加 WHERE line_id = ?：留白沿用員工的連線時沒有 RLS。"""
+    connection_string = settings.client_db_connection_string or settings.db_connection_string
+    return _execute(connection_string, _CLIENT_CONTEXT + sql, [line_id, *params])
+
+
+def _execute(connection_string: str, sql: str, params: Sequence[Any]) -> list[dict[str, Any]]:
+    conn = _connect(connection_string)
     try:
         cursor = conn.cursor()
         cursor.execute(sql, list(params))
@@ -65,7 +82,22 @@ def call_procedure(
     pyodbc 不支援 OUTPUT 參數，所以組成一個 batch：
         DECLARE @o_x BIGINT; EXEC dbo.sp @a = ?, @x = @o_x OUTPUT; SELECT @o_x AS x;
     """
-    outputs = outputs or {}
+    rows = run(_procedure_batch(name, params, outputs or {}), list(params.values()))
+    return rows[0] if rows else {}
+
+
+def call_client_procedure(
+    line_id: str,
+    name: str,
+    params: dict[str, Any],
+    outputs: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """以客戶的身分呼叫 dbo.<name>（見 run_client）；其餘同 call_procedure。"""
+    rows = run_client(line_id, _procedure_batch(name, params, outputs or {}), list(params.values()))
+    return rows[0] if rows else {}
+
+
+def _procedure_batch(name: str, params: dict[str, Any], outputs: dict[str, str]) -> str:
     if not name.isidentifier():
         raise ValueError(name)
     for key in [*params, *outputs]:
@@ -77,10 +109,7 @@ def call_procedure(
     select = ""
     if outputs:
         select = " SELECT " + ", ".join(f"@o_{k} AS {k}" for k in outputs) + ";"
-    sql = f"SET NOCOUNT ON; {declares}EXEC dbo.{name} {', '.join(args)};{select}"
-
-    rows = run(sql, list(params.values()))
-    return rows[0] if rows else {}
+    return f"SET NOCOUNT ON; {declares}EXEC dbo.{name} {', '.join(args)};{select}"
 
 
 def like_pattern(text: str) -> str:
