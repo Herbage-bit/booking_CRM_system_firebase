@@ -46,7 +46,7 @@ def me(line_id: LineId):
     """這個 LINE 綁了哪些客戶資料。bound = false 時前端顯示綁定畫面。"""
     rows = db.run_client(
         line_id,
-        "SELECT client_name, clinic_name FROM dbo.vw_client_line_profile WHERE line_id = ? ORDER BY clinic_id",
+        "SELECT client_name, clinic_name FROM dbo.vw_client_line_profile WHERE line_id = ? ORDER BY clinic_visit",
         [line_id],
     )
     return {

@@ -297,7 +297,7 @@ daily_settlement{
      - 退費金額：~~新增 `client_purchased.refund_amount`~~ 不需要了。退費規則簡化為一律全額退，`usp_refund` 只讓一堂都還沒上過的購買退費（50805），退費金額就是售價。
    - `vw_daily_settlement_details`：每日結帳紀錄，「一間分院一天一列」，含分院名稱、結帳員工姓名與實收（系統金額 − 短少）。當天的明細與合計不另開 view：明細讀 `vw_client_purchased`、合計讀 `vw_revenue_detail` ✅ 已完成
    - `vw_client_booking_check`：客戶（LINE LIFF）查自己已預約的課，「一筆預約一列」，建在 `vw_booking_detail` 上再 join `client` 取 `line_id`；只放日期時間、分院（時段所在分院）、療程名稱、治療師與 `booking_id`，不含治療紀錄、抽成、價格。後端一律以 `WHERE line_id = ?` 篩選，只授權給 `role_client` ✅ 已完成
-   - `vw_client_line_profile`：客戶（LINE LIFF）開頁面時判斷是否已綁定，「一筆 client 一列」，只放 `line_id`、姓名、所屬分院，不含電話等個資。後端以 `WHERE line_id = ?` 篩選，查不到 = 還沒綁定，只授權給 `role_client` ✅ 已完成
+   - `vw_client_line_profile`：客戶（LINE LIFF）開頁面時判斷是否已綁定，「一筆 client 一列」，只放 `line_id`、`client_id`、姓名、所屬分院，不含電話等個資。後端以 `WHERE line_id = ?` 篩選，查不到 = 還沒綁定，只授權給 `role_client` ✅ 已完成
    - 判斷原則：參數只用來篩選結果就用 view；SP 與報表要共用的規則，或參數會影響計算過程（例如業績的日期區間），才用 function。
    - 含商業規則的計算以 inline table-valued function 撰寫，規則只在 DB 定義一次，SP 與報表共用：
      1. fn_get_used_session_count: 某筆購買紀錄的已用堂數（booked、completed 扣堂；no_show、canceled 不扣），`vw_client_purchased` 以此計算剩餘堂數 ✅ 已完成

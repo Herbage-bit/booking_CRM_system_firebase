@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Sequence
+from contextlib import suppress
 from typing import Any
 
 import pyodbc
@@ -38,9 +39,11 @@ def run(sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
 
 
 # 客戶（LINE LIFF）：告訴資料庫目前是哪位客戶，dbo.client 的 RLS 依這個值過濾（db/repeatable/rls/rls_client.sql）。
-# 一定要和查詢在同一個 batch：連線池重複使用連線時會清掉 session context，分開執行可能用到別的連線。
-# @read_only = 1：同一條連線之後不能再改成別的 line_id
-_CLIENT_CONTEXT = "SET NOCOUNT ON; EXEC sp_set_session_context @key = N'line_id', @value = ?, @read_only = 1; "
+# 每個 batch 開頭都重新設定，而且和查詢在同一個 batch：連線池會把同一條連線輪流給不同客戶，
+# Linux 的 unixODBC 連線池取回時「不會」重置連線（Windows 會），上一位客戶的 line_id 還留在連線上。
+# 所以不能用 @read_only = 1：第二位客戶在同一條連線上改不掉（15664），每個請求都失敗。
+# 每次先覆蓋再查詢，就不會沿用到上一位的值；設定出錯時 _execute 丟出例外，查詢結果不會回傳
+_CLIENT_CONTEXT = "SET NOCOUNT ON; EXEC sp_set_session_context @key = N'line_id', @value = ?; "
 
 
 def run_client(line_id: str, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
@@ -52,8 +55,8 @@ def run_client(line_id: str, sql: str, params: Sequence[Any] = ()) -> list[dict[
 
 def _execute(connection_string: str, sql: str, params: Sequence[Any]) -> list[dict[str, Any]]:
     conn = _connect(connection_string)
+    cursor = conn.cursor()
     try:
-        cursor = conn.cursor()
         cursor.execute(sql, list(params))
         first: list[dict[str, Any]] | None = None
         while True:
@@ -63,6 +66,10 @@ def _execute(connection_string: str, sql: str, params: Sequence[Any]) -> list[di
                 break
         return first or []
     except pyodbc.Error as exc:
+        # 丟棄還沒讀的結果：batch 中間的語句出錯（不是中止 batch 的錯誤）時，後面語句的結果還留在連線上，
+        # 連線回到連線池後，下一個請求會一直失敗（Connection is busy with results for another command）
+        with suppress(pyodbc.Error):
+            cursor.cancel()
         business = parse_db_error(exc)
         if business is not None:
             raise business from exc

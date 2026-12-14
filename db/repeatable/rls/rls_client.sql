@@ -7,8 +7,10 @@ GO
    - 原則 pol_client_line 掛在 dbo.client，以 line_id 為輸入呼叫 fn_rls_client。
    - 只限制 client_api（客戶端共用的資料庫帳號）；app_api（員工後台）、dbo（部署、seed、EXECUTE AS OWNER 的 SP）全部放行。
    - 客戶是誰由後端告訴資料庫：驗證 LINE ID token 後，在「同一個 batch」先執行
-       EXEC sp_set_session_context @key = N'line_id', @value = ?, @read_only = 1;
+       EXEC sp_set_session_context @key = N'line_id', @value = ?;
      再查詢。沒設定時 SESSION_CONTEXT 是 NULL，比對不成立，一列都看不到。
+     不用 @read_only = 1：Linux 的連線池取回連線時不會重置，上一位客戶的值還在，唯讀就改不掉（15664）；
+     每個 batch 開頭都覆蓋，就不會沿用上一位的值（backend/app/db.py 的 run_client）。
    - 只過濾 client。booking 沒有直接過濾：客戶端的 view 以 INNER JOIN client 取得 line_id，
      別人的 client 列被濾掉後，別人的預約也對不上而消失。之後給 role_client 的 view 都要 INNER JOIN client，
      LEFT JOIN 或不 join client 會看到所有人的資料。

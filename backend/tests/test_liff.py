@@ -175,3 +175,15 @@ def test_bind_line_already_used_by_someone_else(anon_client, line_enabled, bound
 def test_bind_validation(anon_client, line_enabled):
     r = anon_client.post("/api/liff/bind", headers=_auth(_id_token()), json={"phone": "0" * 21, "client_name": "王"})
     assert r.status_code == 422
+
+
+def test_customers_take_turns_on_pooled_connections(client, anon_client, line_enabled, bound_client):
+    """連線池會把同一條連線輪流給不同客戶與員工 API。Linux（CI、容器）的連線池取回時不重置連線，
+    上一位客戶的 session context 還在：每個請求都要以自己的 line_id 查詢，員工 API 也不能被影響。"""
+    bound = _auth(_id_token(bound_client["line_id"]))
+    unbound = _auth(_id_token())
+    for _ in range(3):
+        assert anon_client.get("/api/liff/me", headers=bound).json()["bound"] is True
+        assert anon_client.get("/api/liff/me", headers=unbound).json()["bound"] is False
+        assert anon_client.get("/api/liff/bookings", headers=unbound).json() == []
+        assert client.get("/api/clinics").status_code == 200

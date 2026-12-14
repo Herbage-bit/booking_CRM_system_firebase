@@ -279,7 +279,7 @@ stateDiagram-v2
 | `vw_daily_settlement_details` | 每日結帳紀錄，一間分院一天一列，含分院名稱、結帳員工姓名（`settled_operator_name`）與實收（`actual_amount` = 系統金額 − 短少）。後端以 `WHERE clinic_id = ? ORDER BY settled_on DESC` 查詢 | 已完成 |
 | `usp_bind_client_line` | 客戶在 LINE LIFF 綁定 LINE 帳號：`@line_id`（後端驗證 LINE ID token 後傳入）、`@phone`、`@client_name`，`@bound_count` 回傳屬於這個 LINE 的客戶資料筆數。電話 + 姓名雙重比對，綁定本人在**所有營業中分院**的資料（電話為 NULL 的比對不到）；全有或全無：任一筆已綁其他 LINE（51405）、或這個 LINE 已綁給其他人（51406）就整筆擋下，同一個 LINE 重綁不算錯。客戶本人操作，沒有 `@operator`、不寫 `booking_log`。只授權給 `role_client` | 已完成 |
 | `vw_client_booking_check` | 客戶（LINE LIFF）查自己已預約（`booked`）的課，一筆預約一列：`booking_id`、`line_id`、客戶、時段所在分院、療程名稱、治療師、起訖時間、預約時間。建在 `vw_booking_detail` 上再 join `client` 取 `line_id`；不含 `therapy_record`、`commission_rate`、價格。view 本身含所有客戶，後端一律以 `WHERE line_id = ?` 篩選（本人各分院的預約都查得到），只顯示即將到來的課時另加 `started_at >= 現在`。只授權給 `role_client`（`line_id` 是 LIFF 篩選的依據，員工端的 view 仍不輸出） | 已完成 |
-| `vw_client_line_profile` | 客戶（LINE LIFF）開頁面時判斷是否已綁定：已綁 LINE 的客戶資料，一筆 client 一列（本人在各分院各一筆）：`line_id`、`client_name`、`clinic_id`（= `clinic_visit`）、`clinic_name`。不含電話、email、生日。後端以 `WHERE line_id = ?` 篩選，查不到 = 還沒綁定（`GET /api/liff/me`）。只授權給 `role_client` | 已完成 |
+| `vw_client_line_profile` | 客戶（LINE LIFF）開頁面時判斷是否已綁定：已綁 LINE 的客戶資料，一筆 client 一列（本人在各分院各一筆）：`line_id`、`client_id`、`client_name`、`clinic_visit`、`clinic_name`。不含電話、email、生日。後端以 `WHERE line_id = ?` 篩選，查不到 = 還沒綁定（`GET /api/liff/me`）。只授權給 `role_client` | 已完成 |
 
 基本資料 view（`vw_*_details`）：base table 不開放讀取，下拉選單與列表一律讀 view。欄位逐一列出、不用 `SELECT *`：view 的欄位在建立時就固定，table 新增欄位不會自動出現；刪除或改名欄位時，重跑 view 會直接報錯，部署時就能發現。table 新增欄位時，要判斷是否加進對應的 view（例如 `line_id`、`password_hash` 刻意不放）。
 
@@ -314,7 +314,7 @@ stateDiagram-v2
 - 只在 view / SP 內部使用的 function（`fn_get_used_session_count`）不需要授權。
 - `vw_booking_detail` 不可給 `role_client`：含所有客戶的預約、`therapy_record`、`commission_rate`。
 - **RLS（`client_api`）**：[repeatable/rls/rls_client.sql](repeatable/rls/rls_client.sql)。原則 `pol_client_line` 以 FILTER 述詞 `fn_rls_client(line_id)` 掛在 `dbo.client`：使用者是 `client_api` 時，只看得到 `line_id = SESSION_CONTEXT(N'line_id')` 的列，沒設定就一列都看不到；其他使用者（`app_api`、`dbo`）全部放行。
-  - 後端（LIFF）驗證 LINE ID token 後，在**同一個 batch** 先 `EXEC sp_set_session_context @key = N'line_id', @value = ?, @read_only = 1;` 再查詢（連線池會重複使用連線；`@read_only = 1` 之後同一連線改不掉）。
+  - 後端（LIFF）驗證 LINE ID token 後，在**同一個 batch** 先 `EXEC sp_set_session_context @key = N'line_id', @value = ?;` 再查詢（`db.run_client`）。連線池會把同一條連線輪流給不同客戶，而 Linux 的 unixODBC 連線池取回時**不會重置**連線，上一位的值還留著：所以每個 batch 開頭都覆蓋，而且不能用 `@read_only = 1`（第二位客戶改不掉，回 15664）。
   - 只過濾 `client`，`booking` 是間接的：給 `role_client` 的 view 都要 **INNER JOIN `client`**，別人的 client 列被濾掉，預約就對不上而消失；LEFT JOIN 或不 join `client` 會看到所有人的資料。
   - SP 內讀 `client` 一樣會被過濾（ownership chaining 只跳過權限檢查，`USER_NAME()` 仍是呼叫者）：`usp_bind_client_line` 要看整張表，所以加 `WITH EXECUTE AS OWNER`。
   - 述詞函式必須 `WITH SCHEMABINDING`（專案 function 的例外）；原則存在時 `client.line_id` 不能 ALTER、`client` 不能 DROP，migration 要動時先 `DROP SECURITY POLICY dbo.pol_client_line`，`deploy.ps1` 最後一步會重建。

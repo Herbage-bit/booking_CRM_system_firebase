@@ -244,7 +244,7 @@ token 是 bearer token：誰拿到就能在到期前冒充那位員工，不需�
 
 - **網址決定由哪個 router 處理，router 決定用哪個資料庫帳號**：每個 router 檔案只 import 一個 db 物件，寫程式時就固定，不在執行時依身分切換。
 - 網址誰都能打，所以還要看 token 的 `aud`：員工 token 打 `/api/liff/...`、客戶 token 打員工 API，都在 `deps.py` 回 401。
-- `client_db` 查詢時，同一個 batch 先 `sp_set_session_context`（`line_id`，`@read_only = 1`）再查，RLS 依 `SESSION_CONTEXT` 只回這個人的資料。不能分成兩次呼叫：連線從連線池取回時會清掉 session context。
+- `client_db` 查詢時，同一個 batch 先 `sp_set_session_context`（`line_id`）再查，RLS 依 `SESSION_CONTEXT` 只回這個人的資料。不能分成兩次呼叫，也不能用 `@read_only = 1`：見下方「連線池」。
 
 # Row-Level Security（客戶 RLS）
 
@@ -331,9 +331,9 @@ SELECT SESSION_CONTEXT(N'line_id');   -- Uaaa
 | 特性 | 說明 |
 |---|---|
 | 範圍 | 只屬於這個連線，別的連線讀不到 |
-| 生命週期 | 連線關閉，或從連線池取回（重置）時清掉 |
+| 生命週期 | 連線關閉時清掉。從連線池取回時：Windows 會重置（清掉）；**Linux 的 unixODBC 不會重置，上一個請求的值還在** |
 | 沒設定 | NULL，述詞比對不成立 |
-| `@read_only = 1` | 同一個連線不能再改（改了回 15664），SQL injection 也改不掉 |
+| `@read_only = 1` | 同一個連線不能再改（改了回 15664）。**後端不用**：見下方「連線池」 |
 | 型別 | `sql_variant`，所以述詞要 `CAST(... AS NVARCHAR(50))` |
 
 - 為什麼要它：述詞的參數只能是表格欄位（由 policy 傳入），「現在是哪位客戶」不是欄位；所有客戶又共用 login `client_api`，從帳號分不出是誰。所以由後端告訴資料庫。
@@ -342,11 +342,18 @@ SELECT SESSION_CONTEXT(N'line_id');   -- Uaaa
 
 ```python
 cursor.execute(
-    "EXEC sp_set_session_context @key = N'line_id', @value = ?, @read_only = 1;"
+    "EXEC sp_set_session_context @key = N'line_id', @value = ?;"
     "SELECT ... FROM dbo.vw_client_booking_check WHERE line_id = ?;",
     line_id, line_id,
 )
 ```
+
+### 連線池（踩過的坑）
+
+- 一開始用 `@read_only = 1`，本機（Windows）pytest 全過，CI（Linux）卻失敗：Linux 的 unixODBC 連線池把連線交給下一個請求時**不重置**，上一位客戶設的唯讀 `line_id` 還在，第二位客戶設定時回 15664。
+- 15664 不會中止 batch，後面 `SELECT` 的結果留在連線上沒讀，這條連線回到池子後，之後每個請求都是 `Connection is busy with results for another command`，連員工的 API 也一起壞掉（CI 與 tunnel 的容器都是 Linux）。
+- 解法：不用唯讀，每個 batch 開頭都覆蓋（設定失敗整個 batch 就失敗，不會用錯的身分查）；`db.py` 出錯時 `cursor.cancel()` 丟掉沒讀的結果，一次錯誤不會讓連線池壞掉。
+- 在容器裡重現：`docker compose run --rm --no-deps api python <腳本>`，同一條連線（`@@SPID` 相同）連續設兩次唯讀的值，第二次就是 15664。
 
 - RLS 仍然相信後端給的 `line_id`：它防的是漏寫 WHERE、新 view 忘了篩選、大部分 injection，不防後端把錯的 `line_id` 放進去。
 
@@ -361,4 +368,4 @@ SELECT * FROM dbo.vw_client_booking_check;   -- 只剩這位客戶的
 REVERT;
 ```
 
-要測：客戶只看得到自己、沒設定看不到、改 read_only 的值失敗、`app_api` 不受影響（pytest）、綁定 SP 照常運作。
+要測：客戶只看得到自己、沒設定看不到、同一條連線換一位客戶看到的是新的那位、`app_api` 不受影響（pytest）、綁定 SP 照常運作。
