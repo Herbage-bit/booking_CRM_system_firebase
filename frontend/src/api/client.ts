@@ -3,6 +3,15 @@
 // 登入取得的 token（JWT）。存在 localStorage：重新整理、開新分頁都還是登入狀態，到期（約 8 小時）後要重新登入
 const TOKEN_KEY = 'crm.token'
 
+/**
+ * API 的網址前綴（打包時由 VITE_API_BASE_URL 決定，只寫到網域，不含 /api，結尾的 / 會拿掉）。
+ * - 留白（本機 Vite 代理、AWS 由 CloudFront 把 /api 轉給後端）：打同源的 /api/...
+ * - 前端放 Firebase Hosting 時：設成 Cloudflare Tunnel 的 API 網址（例如 https://booking-api.example.com），
+ *   跨網域呼叫，後端的 CORS_ORIGINS 要加上前端的網址。token 放在 Authorization header、不用 cookie，所以不需要 credentials。
+ * LIFF（src/liff/api.ts）也用這個值。
+ */
+export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
+
 export class ApiError extends Error {
   readonly status: number
   readonly code: number
@@ -53,7 +62,7 @@ function buildUrl(path: string, query?: Record<string, QueryValue>): string {
     else params.append(key, String(value))
   }
   const qs = params.toString()
-  return `/api${path}${qs ? `?${qs}` : ''}`
+  return `${API_BASE_URL}/api${path}${qs ? `?${qs}` : ''}`
 }
 
 export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {

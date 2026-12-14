@@ -55,10 +55,13 @@ tibame_finalProject/
 │  │  └─ liff/               客戶（LINE LIFF）頁面：main.tsx、LiffApp（綁定 / 我的預約）、api.ts（型別與 /api/liff 呼叫）、
 │  │                         mock.ts（開發用假資料）、identity.ts（LINE ID token，尚未接 LIFF SDK）
 │  ├─ liff.html              客戶入口（與 index.html 分開打包）
-│  └─ vite.config.ts         開發時 /api 代理到後端 :8000；兩個入口（index.html、liff.html）
+│  ├─ vite.config.ts         開發時 /api 代理到後端 :8000；兩個入口（index.html、liff.html）
+│  ├─ firebase.json          Firebase Hosting：發布 dist、SPA rewrite、快取標頭（見 4-6）
+│  └─ .env.example           打包時的環境變數範本（VITE_API_BASE_URL、VITE_LIFF_ID）
 ├─ docker-compose.yml        後端 API 容器（只有 api 一個服務；前端、資料庫不在容器裡）
 ├─ db/deploy.ps1             依部署順序建資料庫（migration → functions → views → SP，可加 seed），本機與 CI 共用
-├─ .github/workflows/ci.yml  PR 檢查：前端 build + oxlint；SQL Server 容器從空資料庫建 schema、灌 seed、跑 pytest；建後端 image 並啟動檢查
+├─ .github/workflows/ci.yml  PR 檢查：前端 build + oxlint；SQL Server 容器從空資料庫建 schema、灌 seed、跑 pytest；建後端 image 並啟動檢查；
+│                            push main 且全部通過後部署前端到 Firebase Hosting
 ├─ .claude/launch.json       預覽用的啟動設定（前端、後端）
 └─ .gitignore                新增：.venv、node_modules、.env、dist 等
 ```
@@ -185,6 +188,20 @@ HTTP 409  { "code": 50005, "message": "該時段與既有預約重疊" }
 - **本機**（`docker-compose.yml`）：設定讀 `backend/.env`，再以 `backend/.env.docker` 覆蓋。容器是 Linux，不能用 Windows 驗證：SQL Server 要開混合驗證與 TCP 1433，以 `booking_app_api` 連 `host.docker.internal,1433`，所以本機就會用到正式環境的權限帳號。
 - **CloudFront → EC2 這段走 HTTP**（已知取捨）：這段經過外部網路、未加密，但大部分走 AWS 骨幹。要改成 HTTPS，EC2 上要有綁網域的憑證（Nginx 或 Caddy + Let's Encrypt，以 Cloudflare DNS 驗證），展示專題先不做。
 
+### 4-6. 不用 AWS 的部署：Firebase Hosting + Cloudflare Tunnel
+
+與 AWS 方案並存：前端放 Firebase Hosting，後端容器跑在自己的電腦，由 Cloudflare Tunnel 提供 HTTPS 的 API 網址。程式只差在打包時的 `VITE_API_BASE_URL` 與後端的 `CORS_ORIGINS`，AWS 方案照舊（`VITE_API_BASE_URL` 留白）。
+
+- **前端連 API 的方式**：Firebase Hosting 的 rewrite 只能轉給 Cloud Functions / Cloud Run，不能把 `/api` 轉到外部網址（redirect 不會帶著 POST 與 `Authorization`），所以前端改成直接連 API 網址，跨網域呼叫。`src/api/client.ts` 的 `API_BASE_URL`（取自 `VITE_API_BASE_URL`，只寫到網域、不含 `/api`）加在每個請求前面，LIFF（`src/liff/api.ts`）共用同一個值；留白 = 同源 `/api`（本機 Vite 代理、AWS 的 CloudFront）。
+- **CORS**：後端 `CORS_ORIGINS` 填前端網址（例如 `https://<專案>.web.app,https://<專案>.firebaseapp.com`，有自訂網域也要加）。token 放在 `Authorization` header、不用 cookie，不需要 `allow_credentials`；每個帶 token 的請求會先有一次 OPTIONS 預檢。
+- **後端設定**：`AUTH_MODE=jwt`（tunnel 是公開網路，`dev` 會讓任何人以 `X-Dev-Employee-Id` 冒充員工）；`ORIGIN_SECRET` 留白（那是 CloudFront 帶的 header，瀏覽器直連時帶不了，寫進前端等於公開）。
+- **Google 登入 / LIFF**：Google OAuth client 的「已授權的 JavaScript 來源」加上 Firebase 網址；LIFF 的 Endpoint URL 設為 `https://<前端網址>/liff.html`（Firebase 本來就是 HTTPS）。
+- **`frontend/firebase.json`**：發布 `dist`；`/liff`、`/liff/**` → `liff.html`，其他路徑 → `index.html`（員工後台用 `BrowserRouter`，重新整理任何頁面都要回到 index.html）；已存在的檔案優先於 rewrite，所以 `/liff.html` 直接回傳。`/assets/**`（檔名帶 hash）快取一年，HTML 設 `no-cache`，部署後馬上拿到新版。
+- **CD**（`ci.yml` 的 `deploy-frontend`）：push main、前端 / 資料庫與後端 / Docker 三個檢查都通過後，以 repo Variables 的 `VITE_API_BASE_URL`、`VITE_LIFF_ID` 打包，用 `FirebaseExtended/action-hosting-deploy` 部署到 live channel。PR 不部署；沒設 `FIREBASE_PROJECT_ID` 時整個 job 略過；`VITE_API_BASE_URL` 不是 `https://` 開頭就擋下。需要 Secrets `FIREBASE_SERVICE_ACCOUNT`（service account 金鑰 JSON）與 Variables `FIREBASE_PROJECT_ID`、`VITE_API_BASE_URL`、`VITE_LIFF_ID`。`VITE_` 的值會寫進前端 JS，本來就公開，放 Variables。
+- **手動部署**（第一次或不經 CI）：複製 `frontend/.env.example` 為 `frontend/.env.production.local` 填好網址，`npm --prefix frontend run build`，再於 `frontend/` 執行 `npx firebase-tools deploy --only hosting --project <專案 ID>`。
+- **限制**：只有前端是自動部署；後端改了程式要在自己的電腦 `docker compose up -d --build`，migration 也手動跑。電腦關機時 API 就停了，展示前確認 Docker 與 cloudflared 都設成開機啟動。
+- **Cloudflare Tunnel**：待做（cloudflared 加進 `docker-compose.yml`，以 `TUNNEL_TOKEN` 連到 `http://api:8000`）。
+
 ---
 
 ## 5. 前端設計
@@ -300,6 +317,7 @@ HTTP 409  { "code": 50005, "message": "該時段與既有預約重疊" }
 | 14 | 新增治療紀錄對話框（治療紀錄頁）；每日結帳（DB V013：`daily_settlement`、`usp_settle_daily`、`vw_daily_settlement_details`） | ✅ |
 | 15 | 客戶 LIFF 前端：第二個入口 `liff.html`，綁定與我的預約兩個畫面（見 5-7） | 前端（假資料）✅；後端 API、LIFF SDK 待做 |
 | 16 | 後端 Docker 化：`backend/Dockerfile`、`docker-compose.yml`、來源檢查 `ORIGIN_SECRET`、CI 建 image（見 4-5） | ✅（本機；推 ECR 與部署在 AWS 階段） |
+| 17 | 不用 AWS 的部署（見 4-6）：前端 Firebase Hosting + CI 自動部署、後端 Cloudflare Tunnel | 前端設定與 CD ✅（待設定 Firebase 專案與 GitHub Secrets / Variables）；Tunnel 待做 |
 
 ### 本機啟動
 
@@ -333,6 +351,7 @@ docker compose down
 - 資料庫與後端：起 SQL Server 2025 容器（定序 `Chinese_Taiwan_Stroke_CI_AS`、時區台北），以 `db/deploy.ps1 -Seed` 從空資料庫建出全部物件並灌 seed；再跑一次，重建所有 repeatable 並重跑這個 PR 新增或修改的 migration，確認可重複執行；最後跑 pytest。舊的 migration 不整批重跑（例如 V002 引用的 `booking.operator` 在 V005 已刪除）。SA 密碼每次隨機產生，不進 repo。
 - pytest 在 CI 設 `REQUIRE_DB=1`：連不上資料庫算失敗，不會因為全部略過而顯示通過。
 - 後端 image：`docker build` 後啟動容器（不接資料庫），檢查 API 有回應、ODBC Driver 18 已安裝且相依的函式庫齊全、連線池已打開、時區是台北、不是 root。推到 ECR 留到部署（CD）再做。
+- 部署前端（只在 push main、上面三個都通過時）：以 repo Variables 的 API 網址打包，部署到 Firebase Hosting（4-6）。沒設定 `FIREBASE_PROJECT_ID` 時略過。
 
 API 文件：後端啟動後開 `http://localhost:8000/docs`。
 
@@ -404,3 +423,4 @@ API 文件：後端啟動後開 `http://localhost:8000/docs`。
 | 2026-12-14 | 預約排程頁美化（見 5-2）：自訂工具列（前後切換、跳日期、日 / 週 `Segmented`、重新整理）取代 react-big-calendar 內建的；卡片標題「預約排程」加上各狀態時段數；滑鼠移上去改用 Popover（週檢視放右邊、日檢視放上面，點下去收起）；重新查詢時 Spin；週末標題紅字、整欄淡灰底；半小時格線改虛線；現在時間紅線加圓點；時段框加陰影與滑鼠移上去浮起。全域：圓角 6 → 8，卡片圓角 12、加淡陰影。瀏覽器實測週 / 日檢視、跳下一天、Popover 位置與點擊後收起、開抽屜，客戶列表頁的卡片 |
 | 2026-12-14 | 客戶、員工管理、報表頁美化（見 5-3 ～ 5-5）：新增共用元件 `PersonAvatar`（姓名前的圓形頭像，取第一個字；`lib/therapistColors.ts` 加 `personColor`）與 `StatTile`（報表數字卡）。客戶列表加頭像、筆數、LINE 標籤圖示；客戶頁頁首改成大頭像 + 姓名 + 摘要（病歷號・性別・年齡・初診日），基本資料只留電話、email、生日；員工管理合併姓名與帳號、email 與電話，操作改圖示，消除水平捲動；報表的數字改成數字卡、分頁加圖示，修正退費 0 時顯示「$-0」。全域：表格表頭淡灰底、滑過的列淡藍。瀏覽器實測客戶列表、客戶頁、員工管理、報表三個分頁 |
 | 2026-12-14 | 治療紀錄頁改成一位客戶一張卡片，顯示最新一筆治療紀錄（最後補充的那一段）、未填寫堂數，可只看有未填寫的。後端新增 `GET /clients/therapy-records`（只讀 `vw_client_details`、`vw_booking_detail`，不動 DB 與 GRANT）；客戶搜尋條件抽成 `_search_conditions` 與客戶列表共用。前端：每段開頭的格式抽到 `lib/therapyRecord.ts`（`TherapyRecord` 也改用它）；寫紀錄、完課、改客戶資料後總覽跟著更新。pytest 新增 3 個（共 153 個）。瀏覽器實測：卡片、有紀錄與沒紀錄的樣子、「有未填寫」篩選、搜尋病歷號排最前、點卡片進客戶的治療紀錄頁（本機 8000 是舊 image 的容器，另開 8001 / 5174 驗證） |
+| 2026-12-14 | 前端改為可部署到 Firebase Hosting（步驟 17，見 4-6；與 AWS 方案並存）：`src/api/client.ts` 新增 `API_BASE_URL`（打包時的 `VITE_API_BASE_URL`，留白維持同源 `/api`），員工後台與 LIFF 的請求都加上這個前綴；新增 `src/env.d.ts`（`VITE_` 變數型別）、`frontend/.env.example`、`frontend/firebase.json`（SPA rewrite、`liff.html`、快取標頭）。CI 新增 `deploy-frontend` job：push main 且三個檢查通過後打包並部署到 Firebase Hosting（需設定 repo Secrets / Variables，未設定時略過）。後端程式不用改，跨網域由既有的 `CORS_ORIGINS` 放行 |

@@ -8,7 +8,7 @@
  *   POST /api/liff/bind      ← BindInput → BindResult       usp_bind_client_line
  *   GET  /api/liff/bookings  → LiffBooking[]                vw_client_booking_check，只回還沒開始的，依時間排序
  */
-import { ApiError } from '../api/client'
+import { API_BASE_URL, ApiError } from '../api/client'
 import { getIdToken } from './identity'
 import * as mock from './mock'
 
@@ -57,7 +57,7 @@ async function liffFetch<T>(path: string, init: { method?: 'GET' | 'POST'; body?
 
   let response: Response
   try {
-    response = await fetch(`/api/liff${path}`, {
+    response = await fetch(`${API_BASE_URL}/api/liff${path}`, {
       method: init.method ?? 'GET',
       headers,
       body: init.body === undefined ? undefined : JSON.stringify(init.body),

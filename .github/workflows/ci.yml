@@ -1,4 +1,4 @@
-# PR 檢查：前端型別與 lint、從空資料庫建出整套 schema 並跑後端測試。
+# PR 檢查：前端型別與 lint、從空資料庫建出整套 schema 並跑後端測試；push 到 main 且全部通過後部署前端到 Firebase Hosting。
 # 對應 CLAUDE.md「改完要跑」：backend 的 pytest、frontend 的 npx tsc -b 與 npx oxlint。
 name: CI
 
@@ -169,3 +169,58 @@ jobs:
           docker exec api sh -c "grep -A1 '^\[ODBC\]' /etc/odbcinst.ini | grep -qx 'Pooling=Yes'"
           docker exec api python -c "import datetime; t = datetime.datetime.now().astimezone(); print(t); assert t.utcoffset() == datetime.timedelta(hours=8)"
           test "$(docker exec api id -u)" = "10001"
+
+  # CD：push 到 main、上面三個檢查都通過後，把前端打包並部署到 Firebase Hosting（正式網址，live channel）。
+  # PR 不部署。還沒設定 repo Variables 的 FIREBASE_PROJECT_ID 時整個 job 略過（不算失敗）。
+  # 需要的設定（GitHub repo → Settings → Secrets and variables → Actions）：
+  #   Secrets   FIREBASE_SERVICE_ACCOUNT  Firebase 專案的 service account 金鑰（JSON 全文），只給 Firebase Hosting 部署權限
+  #   Variables FIREBASE_PROJECT_ID       Firebase 專案 ID
+  #             VITE_API_BASE_URL         API 網址（Cloudflare Tunnel，只寫到網域，例如 https://booking-api.example.com）
+  #             VITE_LIFF_ID              LINE LIFF ID（還沒有可先不設）
+  # VITE_ 開頭的值會寫進前端 JS、本來就公開，所以放 Variables 不放 Secrets。
+  # 後端在自己的電腦上（Cloudflare Tunnel），這裡不部署後端
+  deploy-frontend:
+    name: 部署前端（Firebase Hosting）
+    needs: [frontend, database-backend, docker]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.FIREBASE_PROJECT_ID != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # 部署一次只跑一個。main 又有新的 push 時，上面整個 workflow 的 concurrency 會取消這次執行（包括正在部署的）：
+    # Firebase 要上傳完才會發布新版本，中途取消不會留下一半的網站，接著由新的那次部署
+    concurrency:
+      group: deploy-firebase-hosting
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+      VITE_LIFF_ID: ${{ vars.VITE_LIFF_ID }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # 沒設 API 網址時前端會打 Firebase 自己的 /api（只會拿到 index.html），直接擋下不部署
+      - name: 檢查 API 網址
+        run: |
+          if [ -z "$VITE_API_BASE_URL" ]; then echo "repo Variables 沒有設定 VITE_API_BASE_URL"; exit 1; fi
+          case "$VITE_API_BASE_URL" in
+            https://*) ;;
+            *) echo "VITE_API_BASE_URL 要是 https:// 開頭（Firebase 是 HTTPS，瀏覽器會擋 HTTP 的 API）"; exit 1 ;;
+          esac
+
+      - run: npm ci
+      - run: npm run build
+
+      - name: 部署到 Firebase Hosting
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          projectId: ${{ vars.FIREBASE_PROJECT_ID }}
+          channelId: live
+          entryPoint: frontend

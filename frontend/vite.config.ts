@@ -17,7 +17,8 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    // 開發時前端與 API 同源（部署後由 CloudFront 把 /api 轉給後端），不需要 CORS
+    // 開發時前端與 API 同源，不需要 CORS。部署到 AWS 時由 CloudFront 把 /api 轉給後端；
+    // 部署到 Firebase Hosting 時改由 VITE_API_BASE_URL 直接連 API 網址（跨網域，見 src/api/client.ts）
     proxy: {
       '/api': 'http://localhost:8000',
     },
