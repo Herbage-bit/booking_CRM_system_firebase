@@ -1,5 +1,5 @@
 # PR 檢查：前端型別與 lint、從空資料庫建出整套 schema 並跑後端測試。
-# 支線 feature/firebase-cloudflare-tunnel：push 這個分支且全部通過後，部署前端到 Firebase Hosting（main 不部署，見 deploy-frontend）。
+# 這個 repo 是 Herbage-bit/booking_CRM_system 的 Firebase + Cloudflare Tunnel 部署版：push main 且全部通過後，部署前端到 Firebase Hosting（見 deploy-frontend）。
 # 對應 CLAUDE.md「改完要跑」：backend 的 pytest、frontend 的 npx tsc -b 與 npx oxlint。
 name: CI
 
@@ -7,8 +7,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    # feature/firebase-cloudflare-tunnel：Firebase + Cloudflare Tunnel 的支線，push 時跑檢查並部署前端（不合併回 main）
-    branches: [main, feature/firebase-cloudflare-tunnel]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -172,9 +171,9 @@ jobs:
           docker exec api python -c "import datetime; t = datetime.datetime.now().astimezone(); print(t); assert t.utcoffset() == datetime.timedelta(hours=8)"
           test "$(docker exec api id -u)" = "10001"
 
-  # CD：push 到支線 feature/firebase-cloudflare-tunnel、上面三個檢查都通過後，把前端打包並部署到 Firebase Hosting（正式網址，live channel）。
-  # 這條支線不合併回 main（main 走 AWS）：main 有新功能時先 git merge main 進這個分支再 push，Firebase 上才會更新。
-  # PR 與 push main 都不部署。還沒設定 repo Variables 的 FIREBASE_PROJECT_ID 時整個 job 略過（不算失敗）。
+  # CD：push 到 main、上面三個檢查都通過後，把前端打包並部署到 Firebase Hosting（正式網址，live channel）。
+  # 原專案（Herbage-bit/booking_CRM_system，走 AWS）有新功能時，git fetch upstream 後 git merge upstream/main 再 push，Firebase 上才會更新。
+  # PR 不部署。還沒設定 repo Variables 的 FIREBASE_PROJECT_ID 時整個 job 略過（不算失敗）。
   # 需要的設定（GitHub repo → Settings → Secrets and variables → Actions）：
   #   Secrets   FIREBASE_SERVICE_ACCOUNT  Firebase 專案的 service account 金鑰（JSON 全文），只給 Firebase Hosting 部署權限
   #   Variables FIREBASE_PROJECT_ID       Firebase 專案 ID
@@ -185,10 +184,10 @@ jobs:
   deploy-frontend:
     name: 部署前端（Firebase Hosting）
     needs: [frontend, database-backend, docker]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/firebase-cloudflare-tunnel' && vars.FIREBASE_PROJECT_ID != ''
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.FIREBASE_PROJECT_ID != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # 部署一次只跑一個。這個分支又有新的 push 時，上面整個 workflow 的 concurrency 會取消這次執行（包括正在部署的）：
+    # 部署一次只跑一個。main 又有新的 push 時，上面整個 workflow 的 concurrency 會取消這次執行（包括正在部署的）：
     # Firebase 要上傳完才會發布新版本，中途取消不會留下一半的網站，接著由新的那次部署
     concurrency:
       group: deploy-firebase-hosting

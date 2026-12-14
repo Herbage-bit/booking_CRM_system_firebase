@@ -61,7 +61,7 @@ tibame_finalProject/
 ├─ docker-compose.yml        後端 API 容器（只有 api 一個服務；前端、資料庫不在容器裡）
 ├─ db/deploy.ps1             依部署順序建資料庫（migration → functions → views → SP，可加 seed），本機與 CI 共用
 ├─ .github/workflows/ci.yml  PR 檢查：前端 build + oxlint；SQL Server 容器從空資料庫建 schema、灌 seed、跑 pytest；建後端 image 並啟動檢查；
-│                            支線 feature/firebase-cloudflare-tunnel：push 且全部通過後部署前端到 Firebase Hosting
+│                            push main 且全部通過後部署前端到 Firebase Hosting
 ├─ .claude/launch.json       預覽用的啟動設定（前端、後端）
 └─ .gitignore                新增：.venv、node_modules、.env、dist 等
 ```
@@ -190,7 +190,7 @@ HTTP 409  { "code": 50005, "message": "該時段與既有預約重疊" }
 
 ### 4-6. 不用 AWS 的部署：Firebase Hosting + Cloudflare Tunnel
 
-**只在支線 `feature/firebase-cloudflare-tunnel`，不合併回 main**（main 走 AWS）。main 有新功能要放上 Firebase 時，在這個分支 `git merge main` 後 push。
+**這個 repo（`Herbage-bit/booking_CRM_system_firebase`）是原專案 `Herbage-bit/booking_CRM_system`（走 AWS）的部署版**，Firebase / Tunnel 的改動只在這裡、不回推原專案。remote：`origin` = 這個 repo，`upstream` = 原專案（push 已停用）。原專案有新功能時：`git fetch upstream` 後 `git merge upstream/main`，再 push。
 
 與 AWS 方案並存：前端放 Firebase Hosting，後端容器跑在自己的電腦，由 Cloudflare Tunnel 提供 HTTPS 的 API 網址。程式只差在打包時的 `VITE_API_BASE_URL` 與後端的 `CORS_ORIGINS`，AWS 方案照舊（`VITE_API_BASE_URL` 留白）。
 
@@ -199,7 +199,7 @@ HTTP 409  { "code": 50005, "message": "該時段與既有預約重疊" }
 - **後端設定**：`AUTH_MODE=jwt`（tunnel 是公開網路，`dev` 會讓任何人以 `X-Dev-Employee-Id` 冒充員工）；`ORIGIN_SECRET` 留白（那是 CloudFront 帶的 header，瀏覽器直連時帶不了，寫進前端等於公開）。
 - **Google 登入 / LIFF**：Google OAuth client 的「已授權的 JavaScript 來源」加上 Firebase 網址；LIFF 的 Endpoint URL 設為 `https://<前端網址>/liff.html`（Firebase 本來就是 HTTPS）。
 - **`frontend/firebase.json`**：發布 `dist`；`/liff`、`/liff/**` → `liff.html`，其他路徑 → `index.html`（員工後台用 `BrowserRouter`，重新整理任何頁面都要回到 index.html）；已存在的檔案優先於 rewrite，所以 `/liff.html` 直接回傳。`/assets/**`（檔名帶 hash）快取一年，HTML 設 `no-cache`，部署後馬上拿到新版。
-- **CD**（`ci.yml` 的 `deploy-frontend`）：push 支線 `feature/firebase-cloudflare-tunnel`、前端 / 資料庫與後端 / Docker 三個檢查都通過後，以 repo Variables 的 `VITE_API_BASE_URL`、`VITE_LIFF_ID` 打包，用 `FirebaseExtended/action-hosting-deploy` 部署到 live channel。PR 與 push main 都不部署；沒設 `FIREBASE_PROJECT_ID` 時整個 job 略過；`VITE_API_BASE_URL` 不是 `https://` 開頭就擋下。需要 Secrets `FIREBASE_SERVICE_ACCOUNT`（service account 金鑰 JSON）與 Variables `FIREBASE_PROJECT_ID`、`VITE_API_BASE_URL`、`VITE_LIFF_ID`。`VITE_` 的值會寫進前端 JS，本來就公開，放 Variables。
+- **CD**（`ci.yml` 的 `deploy-frontend`）：push main、前端 / 資料庫與後端 / Docker 三個檢查都通過後，以 repo Variables 的 `VITE_API_BASE_URL`、`VITE_LIFF_ID` 打包，用 `FirebaseExtended/action-hosting-deploy` 部署到 live channel。PR 不部署；沒設 `FIREBASE_PROJECT_ID` 時整個 job 略過；`VITE_API_BASE_URL` 不是 `https://` 開頭就擋下。需要 Secrets `FIREBASE_SERVICE_ACCOUNT`（service account 金鑰 JSON）與 Variables `FIREBASE_PROJECT_ID`、`VITE_API_BASE_URL`、`VITE_LIFF_ID`。`VITE_` 的值會寫進前端 JS，本來就公開，放 Variables。
 - **手動部署**（第一次或不經 CI）：複製 `frontend/.env.example` 為 `frontend/.env.production.local` 填好網址，`npm --prefix frontend run build`，再於 `frontend/` 執行 `npx firebase-tools deploy --only hosting --project <專案 ID>`。
 - **限制**：只有前端是自動部署；後端改了程式要在自己的電腦 `docker compose up -d --build`，migration 也手動跑。電腦關機時 API 就停了，展示前確認 Docker 與 cloudflared 都設成開機啟動。
 - **Cloudflare Tunnel**：`docker-compose.yml` 的 `tunnel` 服務（`cloudflare/cloudflared`，`profiles: ["tunnel"]`，平常的 `docker compose up` 不會啟動）。cloudflared 主動連出到 Cloudflare，主機不用開對外的 port，也不用另外裝 cloudflared 或 Windows 服務。
@@ -357,7 +357,7 @@ docker compose down
 - 資料庫與後端：起 SQL Server 2025 容器（定序 `Chinese_Taiwan_Stroke_CI_AS`、時區台北），以 `db/deploy.ps1 -Seed` 從空資料庫建出全部物件並灌 seed；再跑一次，重建所有 repeatable 並重跑這個 PR 新增或修改的 migration，確認可重複執行；最後跑 pytest。舊的 migration 不整批重跑（例如 V002 引用的 `booking.operator` 在 V005 已刪除）。SA 密碼每次隨機產生，不進 repo。
 - pytest 在 CI 設 `REQUIRE_DB=1`：連不上資料庫算失敗，不會因為全部略過而顯示通過。
 - 後端 image：`docker build` 後啟動容器（不接資料庫），檢查 API 有回應、ODBC Driver 18 已安裝且相依的函式庫齊全、連線池已打開、時區是台北、不是 root。推到 ECR 留到部署（CD）再做。
-- 部署前端（只在 push 支線 `feature/firebase-cloudflare-tunnel`、上面三個都通過時）：以 repo Variables 的 API 網址打包，部署到 Firebase Hosting（4-6）。沒設定 `FIREBASE_PROJECT_ID` 時略過。
+- 部署前端（只在 push main、上面三個都通過時）：以 repo Variables 的 API 網址打包，部署到 Firebase Hosting（4-6）。沒設定 `FIREBASE_PROJECT_ID` 時略過。
 
 API 文件：後端啟動後開 `http://localhost:8000/docs`。
 
@@ -432,3 +432,4 @@ API 文件：後端啟動後開 `http://localhost:8000/docs`。
 | 2026-12-14 | 前端改為可部署到 Firebase Hosting（步驟 17，見 4-6；與 AWS 方案並存）：`src/api/client.ts` 新增 `API_BASE_URL`（打包時的 `VITE_API_BASE_URL`，留白維持同源 `/api`），員工後台與 LIFF 的請求都加上這個前綴；新增 `src/env.d.ts`（`VITE_` 變數型別）、`frontend/.env.example`、`frontend/firebase.json`（SPA rewrite、`liff.html`、快取標頭）。CI 新增 `deploy-frontend` job：push 這個分支且三個檢查通過後打包並部署到 Firebase Hosting（需設定 repo Secrets / Variables，未設定時略過）。後端程式不用改，跨網域由既有的 `CORS_ORIGINS` 放行 |
 | 2026-12-14 | Cloudflare Tunnel（步驟 17，見 4-6）：`docker-compose.yml` 新增 `tunnel` 服務（cloudflared，`profiles: ["tunnel"]`，token 從根目錄 `.env` 的 `TUNNEL_TOKEN` 帶入），對外網址 `https://booking-api.herbage.dev` → `http://api:8000`，實測 `/api/health` 回 200 |
 | 2026-12-14 | 步驟 17 定為支線：只在 `feature/firebase-cloudflare-tunnel`，不合併回 main。`ci.yml` 的 push 觸發加上這個分支，`deploy-frontend` 改成只在 push 這個分支時部署（push main 不部署）；文件改成同樣的說法 |
+| 2026-12-14 | 步驟 17 移到獨立 repo `Herbage-bit/booking_CRM_system_firebase`（原專案 `Herbage-bit/booking_CRM_system` 不含這些改動，Secrets / Actions 也不受影響）：`ci.yml` 改回只在 push main 時觸發與部署；remote 加上 `upstream` 指向原專案（停用 push），原專案的新功能以 `git merge upstream/main` 帶進來 |
