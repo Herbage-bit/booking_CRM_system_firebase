@@ -98,7 +98,7 @@ GitHub Actions 透過 OIDC 取得 AWS 短期憑證（不在 GitHub 存放 AWS �
 - 前端：`vite build` → 同步至 S3 → 清除 CloudFront 快取
 - 後端：`docker build` → 推送至 ECR → 更新服務（依方案為 ECS Service 或 EC2 上的 docker compose）
 
-另一種不用 AWS 的部署（分支 `feature/firebase-cloudflare-tunnel`，與 AWS 方案並存）：前端放 **Firebase Hosting**，push main 且 CI 通過後自動部署；後端容器跑在自己的電腦，以 **Cloudflare Tunnel** 對外提供 HTTPS 的 API 網址（不開任何對外 port）。前端與 API 不同網域，由後端 CORS 放行前端網址；後端與資料庫的更新仍手動執行。細節見 `system_layout.md` 4-6。
+另一種不用 AWS 的部署（只在支線 `feature/firebase-cloudflare-tunnel`，不合併回 main）：前端放 **Firebase Hosting**，push 這個分支且 CI 通過後自動部署；後端容器跑在自己的電腦，以 **Cloudflare Tunnel** 對外提供 HTTPS 的 API 網址（不開任何對外 port）。前端與 API 不同網域，由後端 CORS 放行前端網址；後端與資料庫的更新仍手動執行。細節見 `system_layout.md` 4-6。
 ---
 ### 4. 資料庫設計
 #### mock data設計
