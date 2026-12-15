@@ -191,6 +191,7 @@ stateDiagram-v2
 - **每日結帳**（V013）：各分院每天核對一次收款。系統金額 = 結帳日當天的購買售價合計 − 退費合計，規則與營收相同（`vw_revenue_detail`：以發生時間歸日、以客戶的所屬分院歸屬），不算完課。`short_amount` = 0 表示金額無誤，> 0 是實收比系統金額少了多少（`ck_daily_settlement_short_amount`，不記多收）。
   - 一間分院一天只能結一次、結過不能改（`uq_daily_settlement_clinic_id_settled_on`）；不能結今天以後的帳（`ck_daily_settlement_settled_on`：`settled_on` ≤ `settled_at` 的日期）。
   - `expected_amount` 是結帳當下由 `usp_settle_daily` 計算的快照，不由外部傳入。結帳後當天又有購買或退費（例如營業中先結帳），已結的紀錄不變，畫面會提醒目前金額不同。
+  - 購買、退費可以補登過去的時間（`usp_purchase_course` 的 `@purchased_at`、`usp_refund` 的 `@refund_at`），但不能補登到今天以前、已經結帳的日子（50706、50808），否則結帳的系統金額會對不上；兩支 SP 與 `usp_settle_daily` 鎖同一個 `daily_settlement` (分院, 日期) 範圍。
 - **離職**：`resigned_on` 有值（即使是未來日期）的治療師不能再開新時段；離職日之前已開好的時段照常可以預約，離職日當天（含）之後的時段則不能預約（`usp_booking_client` 50110）。作為操作者時，到 `resigned_on` 當天才失去權限。三者刻意不同。
 - **時段不可重疊**（由 SP 檢查，不是 constraint；兩者都不計 `canceled` 的時段）：
   - 同一治療師的時段不可重疊：開設時段（`usp_create_booking`）、修改時段（`usp_reschedule_booking`）時檢查。
@@ -205,7 +206,7 @@ stateDiagram-v2
   - 取消時間、取消原因、誰取消、取消了哪位客戶一律查 `booking_log`（`vw_booking_log_detail.canceled_by`：`to_status = pending` 是客戶取消，`canceled` 是員工取消）。所以某位客戶的預約與取消紀錄要查 log，不能只查 `booking`。
   - V010 之前的客戶取消是「原列改 `canceled` + 新增一列 `pending`」，那些舊資料不回填，log 的 `to_status` 也是 `canceled`，要看 `note`（「客戶取消；…」）才分得出來。
 - **時段的分院（`booking.clinic_id`）**：治療師不跨分院，所以由 SP 取治療師當下所屬的分院寫入，不由外部傳入。`usp_create_booking` 開設時寫入；`usp_reschedule_booking` 改派或改時間時，依（新）治療師目前的分院重寫；客戶取消不改分院（同一列回到 pending）；`usp_change_booking_purchase`、`usp_booking_client` 不改分院。治療師轉調後，已開好的時段與過去的業績都留在原分院；未來的時段要改到新分院，就用 `usp_reschedule_booking` 重新排或取消重開。V009 之前的時段以套用當下治療師的分院回填（近似值）。
-- **鎖的順序**：同時鎖多張表時，一律 `employee` → `booking` → `client_purchased` → `client`。`employee` 排第一：`usp_update_employee`（登記離職、轉院）與 `usp_reschedule_booking`（改派治療師）都先 `UPDLOCK` 鎖員工再碰 `booking`。
+- **鎖的順序**：同時鎖多張表時，一律 `employee` → `booking` → `client_purchased` → `client`；`daily_settlement` 排在 `client_purchased` 之前（`usp_settle_daily` 先鎖結帳再讀購買，補登購買、退費也先鎖結帳）。`employee` 排第一：`usp_update_employee`（登記離職、轉院）與 `usp_reschedule_booking`（改派治療師）都先 `UPDLOCK` 鎖員工再碰 `booking`。
 - **操作紀錄**：所有寫入 `booking` 的動作都透過 stored procedure，並在同一個 transaction 內寫一筆 `booking_log`。誰在何時做了什麼一律查 `booking_log`（`booking` 本身不記操作者）。
   - 每筆 log 都記下操作完成後這筆預約的快照：`purchased_id`、`employee_id`、`clinic_id`、`started_at`、`ended_at`。`booking` 只保留目前的值，歷程要看當時的療程、治療師、分院、時段，一律用快照，不要 join `booking`。
   - **快照的例外**：客戶取消（`cancel`、`booked → pending`）那筆 log 的 `purchased_id` 記**被取消的購買紀錄**，不是操作後的 NULL。查某位客戶或某筆購買的取消紀錄，可以直接用 `purchased_id` 篩 log（`ix_booking_log_purchased_id`）。員工取消已預約的時段時，`booking` 本來就保留 `purchased_id`，不需要例外。由 `ck_booking_log_status_purchased` 保證：`to_status = pending` 時，只有這種 log 可以有 `purchased_id`。
@@ -261,8 +262,8 @@ stateDiagram-v2
 | `vw_employee_performance_detail` | 業績明細，一堂已完成（`completed`）的課一列。建在 `vw_booking_detail` 上，沿用其 `single_session_price`，只多算抽成金額（`single_session_price` × `commission_rate`）；部署時 `vw_booking_detail` 要先建。不在 view 裡彙總：後端以 `WHERE employee_id = ? AND started_at >= ? AND started_at < ?` 篩選後自行 `GROUP BY`；分院業績以 `clinic_id`（時段所在分院）篩選 | 已完成 |
 | `usp_change_status` | 取消、報到完課、爽約（cancel / complete / no_show）；取消也涵蓋撤掉空時段 | 已完成 |
 | `usp_add_client` | 新增客戶，`position_id` 固定為 3；檢查分院存在且未停業、電話與 email 不與同分院的客戶重複（email 選填，另檢查格式），`@client_id` 回傳新編號 | 已完成 |
-| `usp_purchase_course` | 購買療程，操作者記在 `purchased_operator`；檢查操作者在職、療程存在且未停售、客戶存在，`@purchased_id` 回傳新編號 | 已完成 |
-| `usp_refund` | 退費，寫入 `refund_at`、`refund_operator`、`refund_reason`；檢查操作者在職、購買紀錄存在且未退費、沒有 `booked` 的預約、沒有任何完課（鎖住購買紀錄後才檢查） | 已完成 |
+| `usp_purchase_course` | 購買療程，操作者記在 `purchased_operator`；檢查操作者在職、療程存在且未停售、客戶存在，`@purchased_id` 回傳新編號。`@purchased_at` 選填（NULL = 現在），可補登過去的購買：不能晚於現在、不能補登到已結帳的日子（50705、50706） | 已完成 |
+| `usp_refund` | 退費，寫入 `refund_at`、`refund_operator`、`refund_reason`；檢查操作者在職、購買紀錄存在且未退費、沒有 `booked` 的預約、沒有任何完課（鎖住購買紀錄後才檢查）。`@refund_at` 選填（NULL = 現在），可補登過去的退費：不能晚於現在、不能早於購買時間、不能補登到已結帳的日子（50806–50808） | 已完成 |
 | `usp_save_therapy_record` | 寫治療紀錄（`booking.therapy_record`），附加在原本的紀錄後面、每段開頭標上時間與操作者；只限 `completed` 的預約（完課後仍可補寫），附加後不超過 2000 字；同時寫一筆 `booking_log`（`update`，`reason` = `寫治療紀錄`） | 已完成 |
 | `vw_revenue_detail` | 分院營收明細（實收），一筆金額異動一列：購買在 `purchased_at` 記售價（正數）、退費在 `refund_at` 記售價全額（負數），`UNION ALL` 組成；分院是客戶的所屬分院（`client.clinic_visit`）。售價取自 `therapy_list.price`（改價要停售舊品項、新增一筆，過去的金額不變）。後端以 `WHERE occurred_at >= ? AND occurred_at < ?`（可加 `clinic_id`）篩選後自行 `GROUP BY` | 已完成 |
 | `usp_update_client` | 修改客戶資料（姓名、電話、email、性別、生日、初診日），整筆覆蓋；不改 `position_id`、`line_id`、所屬分院（V011 拿掉 `@clinic_visit`）。檢查電話與 email 不與同分院的其他客戶重複（email 另檢查格式） | 已完成 |

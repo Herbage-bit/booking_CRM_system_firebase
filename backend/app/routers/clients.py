@@ -158,7 +158,12 @@ def purchase_course(client_id: int, body: PurchaseCourse, operator: CurrentOpera
     _check_client(client_id, operator)  # 不能替其他分院的客戶購課（usp_purchase_course 不檢查分院）
     result = db.call_procedure(
         "usp_purchase_course",
-        {"client_id": client_id, "purchased_list_id": body.purchased_list_id, "operator": operator.employee_id},
+        {
+            "client_id": client_id,
+            "purchased_list_id": body.purchased_list_id,
+            "operator": operator.employee_id,
+            "purchased_at": body.purchased_at,
+        },
         outputs={"purchased_id": "BIGINT"},
     )
     return get_purchase(result["purchased_id"], operator)

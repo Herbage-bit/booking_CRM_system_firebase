@@ -97,6 +97,11 @@ def refund(purchased_id: int, body: Refund, operator: CurrentOperator):
         get_purchase(purchased_id, operator)
     db.call_procedure(
         "usp_refund",
-        {"purchased_id": purchased_id, "operator": operator.employee_id, "refund_reason": body.refund_reason},
+        {
+            "purchased_id": purchased_id,
+            "operator": operator.employee_id,
+            "refund_reason": body.refund_reason,
+            "refund_at": body.refund_at,
+        },
     )
     return get_purchase(purchased_id, operator)

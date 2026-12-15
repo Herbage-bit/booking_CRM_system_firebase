@@ -54,5 +54,5 @@
 - 寫入 `booking` 只能透過 SP，且要在同一個 transaction 內寫一筆 `booking_log`。SP 參數要帶 `@operator`。
 - 開頭 `SET NOCOUNT ON; SET XACT_ABORT ON;`。不需查表或不需鎖的檢查放在 transaction 前；需要鎖的放在 `BEGIN TRY / BEGIN TRAN` 內，`CATCH` 裡先 `ROLLBACK` 再 `THROW`。
 - 錯誤用 `THROW <代碼>, N'<訊息>', 1`，每支 SP 從 `db/error_codes.md` 分配一個 100 碼的區段；代碼不可重複使用。
-- 同時鎖多張表時，順序一律 `employee` → `booking` → `client_purchased` → `client`，避免 deadlock。只讀、不加鎖提示的讀取（S 鎖，讀完就放）不算。
+- 同時鎖多張表時，順序一律 `employee` → `booking` → `client_purchased` → `client`，避免 deadlock；`daily_settlement` 排在 `client_purchased` 之前。只讀、不加鎖提示的讀取（S 鎖，讀完就放）不算。
 - 不刪除 booking，一個時段只有一列：員工取消（包括撤掉沒人預約的空時段）改成 `canceled`；客戶取消把同一列改回 `pending`（清掉 `purchased_id`、`booked_at`），取消紀錄只在 `booking_log`（那筆 log 的 `purchased_id` 記被取消的購買紀錄）。

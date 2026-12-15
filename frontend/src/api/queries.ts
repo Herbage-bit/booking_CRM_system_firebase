@@ -288,8 +288,12 @@ function useInvalidatePurchases() {
 export function usePurchaseCourse() {
   const invalidate = useInvalidatePurchases()
   return useMutation({
-    mutationFn: ({ clientId, purchasedListId }: { clientId: number; purchasedListId: number }) =>
-      api<Purchase>(`/clients/${clientId}/purchases`, { method: 'POST', body: { purchased_list_id: purchasedListId } }),
+    /** purchasedAt：本地時間（toApi），不給 = 現在 */
+    mutationFn: ({ clientId, purchasedListId, purchasedAt }: { clientId: number; purchasedListId: number; purchasedAt?: string }) =>
+      api<Purchase>(`/clients/${clientId}/purchases`, {
+        method: 'POST',
+        body: { purchased_list_id: purchasedListId, purchased_at: purchasedAt ?? null },
+      }),
     onSuccess: invalidate,
   })
 }
@@ -316,8 +320,12 @@ export function usePurchaseList(filter: PurchaseFilter) {
 export function useRefund() {
   const invalidate = useInvalidatePurchases()
   return useMutation({
-    mutationFn: ({ purchasedId, reason }: { purchasedId: number; reason?: string }) =>
-      api<Purchase>(`/purchases/${purchasedId}/refund`, { method: 'POST', body: { refund_reason: reason ?? null } }),
+    /** refundAt：本地時間（toApi），不給 = 現在 */
+    mutationFn: ({ purchasedId, reason, refundAt }: { purchasedId: number; reason?: string; refundAt?: string }) =>
+      api<Purchase>(`/purchases/${purchasedId}/refund`, {
+        method: 'POST',
+        body: { refund_reason: reason ?? null, refund_at: refundAt ?? null },
+      }),
     onSuccess: invalidate,
   })
 }

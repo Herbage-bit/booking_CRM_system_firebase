@@ -18,6 +18,16 @@ def _local_minute(value: datetime) -> datetime:
 
 
 LocalDateTime = Annotated[datetime, AfterValidator(_local_minute)]
+
+
+def _local(value: datetime) -> datetime:
+    if value.tzinfo is not None:
+        raise ValueError("請傳本地時間，不要帶時區")
+    return value
+
+
+# 購買、退費時間（DATETIME2(3)），不必是整分鐘
+LocalTimestamp = Annotated[datetime, AfterValidator(_local)]
 Reason = Annotated[str | None, Field(default=None, max_length=200)]
 
 
@@ -98,11 +108,18 @@ class ClientUpdate(BaseModel):
 
 
 class PurchaseCourse(BaseModel):
+    """purchased_at：留白 = 現在；可補登過去的時間（不能晚於現在、不能落在已結帳的日子，由 SP 檢查 50705 / 50706）。"""
+
     purchased_list_id: int
+    purchased_at: LocalTimestamp | None = None
 
 
 class Refund(BaseModel):
+    """refund_at：留白 = 現在；可補登過去的時間（不能晚於現在、不能早於購買時間、不能落在已結帳的日子，
+    由 SP 檢查 50806 / 50807 / 50808）。"""
+
     refund_reason: Annotated[str | None, Field(default=None, max_length=100)] = None
+    refund_at: LocalTimestamp | None = None
 
 
 # ---------- 每日結帳 ----------

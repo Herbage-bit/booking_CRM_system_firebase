@@ -276,7 +276,7 @@ daily_settlement{
 - **續課率**：只有「未退費、且至少完成一堂課」的購買才算數；在這樣的購買中有 2 筆以上的客戶算續課。從開業累計到截止時間計算，可依員工（該員工至少上過一堂的購買）、依療程（同一療程買 2 次以上）、依分院（客戶的所屬分院）篩選（見 `fn_rebuy_rate`）。
 - **操作紀錄**：每支寫入 `booking` 的 SP 在同一個 transaction 內寫一筆 `booking_log`，建立者、約課者、取消者等都從這裡查，`booking` 本身不存操作者。每筆 log 另外記下操作完成後的快照（購買紀錄、治療師、分院、起訖時間），所以換療程、換治療師、改時間之後，歷程仍然顯示當時的內容；操作前的值就是前一筆 log 的快照；例外是客戶取消那筆 log 記被取消的購買紀錄，不是操作後的 NULL。
 - **購買與退費的操作者**：購買紀錄只有購買、退費兩個事件，各發生一次且退費後不能恢復，所以不另開 log 表，直接在 `client_purchased` 記 `purchased_operator`、`refund_operator`（與 `refund_at` 同時有值）。記的是在系統上操作的員工，不是銷售人員，不用來算業績。
-- **每日結帳**（V013）：櫃台每天核對一次各分院的收款，系統金額 = 當天購買 − 當天退費（與營收同一套規則，以客戶的所屬分院歸屬，不算完課）。確認無誤存短少 0，金額不符時記下短少多少；一間分院一天只能結一次、結過不能改（`uq_daily_settlement_clinic_id_settled_on`）。系統金額由 `usp_settle_daily` 從 `vw_revenue_detail` 計算並存下快照，結帳後當天又有購買或退費不會改動已結的紀錄。
+- **每日結帳**（V013）：櫃台每天核對一次各分院的收款，系統金額 = 當天購買 − 當天退費（與營收同一套規則，以客戶的所屬分院歸屬，不算完課）。確認無誤存短少 0，金額不符時記下短少多少；一間分院一天只能結一次、結過不能改（`uq_daily_settlement_clinic_id_settled_on`）。系統金額由 `usp_settle_daily` 從 `vw_revenue_detail` 計算並存下快照，結帳後當天又有購買或退費不會改動已結的紀錄。購買、退費可以補登過去的時間，但不能補登到已經結帳的日子（50706、50808）。
 
 4. view / function設計
    - 底層 view：`vw_booking_detail`，將 `booking`、`client_purchased`、`therapy_list`、`client`、`employee`、`clinic` 合併成「一筆預約一列」，單堂價格與抽成等計算欄位只在這裡定義一次。需要這些欄位的 view（例如 `vw_employee_performance_detail`）一律建在它上面，不自己重算，部署時它要先建。
@@ -318,8 +318,8 @@ daily_settlement{
    - 客戶與購買
    1. usp_add_client: 新增客戶資料（`position_id` 固定為 3；檢查分院存在且未停業、電話與 email 不與同分院的客戶重複，email 選填並檢查格式）✅ 已完成
    2. usp_update_client: 修改客戶資料，整筆覆蓋（不改 `position_id`、`line_id`、所屬分院）；檢查電話與 email 不與同分院的其他客戶重複 ✅ 已完成
-   3. usp_purchase_course: 購買課程，操作者記在 `purchased_operator`（檢查操作者在職、療程存在且未停售、客戶存在）✅ 已完成
-   4. usp_refund: 退費，操作者記在 `refund_operator`（檢查操作者在職、購買紀錄存在且未退費、沒有 booked 的預約、沒有任何完課；一律全額退，所以上過課的不能退）✅ 已完成
+   3. usp_purchase_course: 購買課程，操作者記在 `purchased_operator`（檢查操作者在職、療程存在且未停售、客戶存在）；`@purchased_at` 選填（NULL = 現在），可補登過去的購買，不能晚於現在、不能補登到已結帳的日子 ✅ 已完成
+   4. usp_refund: 退費，操作者記在 `refund_operator`（檢查操作者在職、購買紀錄存在且未退費、沒有 booked 的預約、沒有任何完課；一律全額退，所以上過課的不能退）；`@refund_at` 選填（NULL = 現在），可補登過去的退費，不能晚於現在、不能早於購買時間、不能補登到已結帳的日子 ✅ 已完成
    - 治療紀錄
    1. usp_save_therapy_record: 寫治療紀錄（`booking.therapy_record`），用附加的方式：補寫或增減的內容接在原本的後面，每段開頭標上 `[時間 操作者]`；只限 `completed` 的預約（完課後仍可補寫），檢查操作者在職、內容不可空白、附加後不超過 2000 字 ✅ 已完成
       - 同一個 transaction 寫一筆 `booking_log`，沿用 `update`（狀態不變，`reason` = `寫治療紀錄`），不需新增 migration。log 只記誰在何時寫的，紀錄內容只存在 `booking`

@@ -194,12 +194,16 @@ Stored procedure 以 `THROW <代碼>, <訊息>, 1` 回報的自訂錯誤。後�
 | 50702 | 無此療程 | `@purchased_list_id` 不存在 | transaction 前 |
 | 50703 | 客戶不存在 | `@client_id` 不存在 | transaction 前 |
 | 50704 | 此療程已停售 | `@purchased_list_id` 的 `retired_on` 不為 NULL | transaction 前 |
+| 50705 | 購買時間不能晚於現在 | `@purchased_at` 晚於現在 | transaction 前 |
+| 50706 | 這一天已經結帳，不能補登購買 | `@purchased_at` 是今天以前，且客戶所屬分院那一天已有 `daily_settlement` | transaction 內（`UPDLOCK, HOLDLOCK` 鎖住該分院該日，與 51305 同一個範圍） |
 
-檢查順序：50701 → 50702 → 50704 → 50703
+檢查順序：50701 → 50705 → 50702 → 50704 → 50703 → 50706
 
 50704 與 50003、50507 相同：療程只要登記了停售日（即使還沒到），就不能再購買。
 
-操作者記在 `purchased_operator`，購買時間 `purchased_at` 與檢查用的是同一個時間點。購買不影響時段，所以不鎖客戶（客戶也不會被刪除）；檢查都放在 transaction 前。
+操作者記在 `purchased_operator`。`@purchased_at` 選填，NULL = 現在（與操作者檢查用的是同一個時間點）；給了就是補登過去的購買。購買不影響時段，所以不鎖客戶（客戶也不會被刪除，所屬分院也不能改）。
+
+50706：每日結帳的系統金額是結帳當下的快照，補登進已結帳的日子會讓金額對不上，所以擋下。今天的購買不檢查，維持原本的規則（結帳後當天又有購買，已結的紀錄不變、畫面提醒金額不同）。鎖的是 `daily_settlement` 的 (分院, 日期) 範圍，與 `usp_settle_daily` 相同：結帳先完成就擋下；購買先拿到鎖，結帳會等購買寫完再把它算進去。
 
 ## `usp_refund`（508xx）
 
@@ -210,8 +214,13 @@ Stored procedure 以 `THROW <代碼>, <訊息>, 1` 回報的自訂錯誤。後�
 | 50803 | 此筆訂單已經退費了 | `refund_at` 不為 NULL | transaction 內 |
 | 50804 | 請先取消還存在的預約，再退費 | 有使用這筆購買紀錄、狀態為 `booked` 的預約 | transaction 內 |
 | 50805 | 已有完課紀錄，無法退費 | 完課堂數（`fn_get_used_session_count`，此時已沒有 `booked`）> 0 | transaction 內 |
+| 50806 | 退費時間不能晚於現在 | `@refund_at` 晚於現在 | transaction 前 |
+| 50807 | 退費時間不能早於購買時間 | `@refund_at` 早於這筆購買的 `purchased_at` | transaction 前（購買時間不會改，讀完就放） |
+| 50808 | 這一天已經結帳，不能補登退費 | `@refund_at` 是今天以前，且客戶所屬分院那一天已有 `daily_settlement` | transaction 內（`UPDLOCK, HOLDLOCK`，與 50706 相同） |
 
-檢查順序：50801 → 50802 → 50803 → 50804 → 50805
+檢查順序：50801 → 50806 → 50807 → 50808 → 50802 → 50803 → 50804 → 50805
+
+`@refund_at` 選填，NULL = 現在；給了就是補登過去的退費，規則與 `usp_purchase_course` 的 50705、50706 相同。購買紀錄不存在時，50807、50808 都不會成立，交給 50802。50808 先鎖 `daily_settlement` 再鎖 `client_purchased`，與 `usp_settle_daily`（先鎖結帳、再讀購買）同一個順序。
 
 50804 必須在鎖住購買紀錄之後才檢查。`usp_booking_client`、`usp_change_booking_purchase` 把預約掛到購買紀錄前，也會先用 `UPDLOCK` 鎖住同一列並檢查 `refund_at`，所以這一列就是兩邊的關卡：退費先拿到鎖，預約就會等退費完成後拿到 50106 / 50307；預約先拿到鎖，退費就會等預約完成後拿到 50804。查 `booking` 只是一般讀取（走 `ix_booking_purchased_id`），不鎖 `booking`，也就不違反 `booking` → `client_purchased` → `client` 的鎖定順序。
 

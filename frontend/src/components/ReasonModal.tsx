@@ -1,7 +1,7 @@
 /** 需要（選填）原因的確認對話框：取消、未到課、撤掉時段等。原因會記在 booking_log.reason。 */
 
 import { App, Input, Modal, Typography } from 'antd'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { errorMessage } from '../api/client'
 
 interface Props {
@@ -15,9 +15,11 @@ interface Props {
   maxLength?: number
   onSubmit: (reason: string | undefined) => Promise<unknown>
   onClose: () => void
+  /** 放在說明與原因之間的其他欄位（例如退費時間） */
+  children?: ReactNode
 }
 
-export default function ReasonModal({ open, title, description, okText, danger, placeholder, maxLength = 200, onSubmit, onClose }: Props) {
+export default function ReasonModal({ open, title, description, okText, danger, placeholder, maxLength = 200, onSubmit, onClose, children }: Props) {
   const { message } = App.useApp()
   const [reason, setReason] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -47,6 +49,7 @@ export default function ReasonModal({ open, title, description, okText, danger, 
       destroyOnHidden
     >
       {description && <Typography.Paragraph type="secondary">{description}</Typography.Paragraph>}
+      {children}
       <Input.TextArea
         value={reason}
         onChange={(e) => setReason(e.target.value)}
