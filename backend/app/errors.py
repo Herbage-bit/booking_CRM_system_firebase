@@ -14,6 +14,8 @@ _SQL_SERVER_ERROR = re.compile(r"\[SQL Server\](?P<message>.*?) \((?P<code>\d+)\
 FORBIDDEN_CODES = {50001, 50108, 50201, 50301, 50401, 50701, 50801, 50901, 51001, 51101, 51201, 51301}
 # 網址上的資源不存在（預約、客戶、購買紀錄、員工）
 NOT_FOUND_CODES = {50101, 50206, 50302, 50607, 50703, 50802, 50903, 51112, 51203}
+# 不是使用者輸入造成的格式錯誤：51401 的 line_id 由後端驗證 LINE ID token 取得
+BAD_REQUEST_CODES = {51401}
 
 
 class BusinessError(Exception):
@@ -24,6 +26,8 @@ class BusinessError(Exception):
 
     @property
     def status_code(self) -> int:
+        if self.code in BAD_REQUEST_CODES:
+            return 400
         if self.code in FORBIDDEN_CODES:
             return 403
         if self.code in NOT_FOUND_CODES:

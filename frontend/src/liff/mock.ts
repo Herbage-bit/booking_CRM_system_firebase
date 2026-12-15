@@ -1,6 +1,6 @@
 /**
- * 開發用的假資料：後端 /api/liff 還沒做之前，模擬 usp_bind_client_line 與 vw_client_booking_check 的結果。
- * 只在開發模式使用（api.ts 的 USE_MOCK），正式打包不會用到。
+ * 開發用的假資料：不連 LINE、不打後端就能看畫面，模擬 /api/liff（usp_bind_client_line、vw_client_booking_check）的結果。
+ * 只在開發模式使用（env.ts 的 USE_MOCK），正式打包不會用到。
  * 綁定狀態存在 sessionStorage：重新整理還在，關掉分頁就回到未綁定。
  */
 import { ApiError } from '../api/client'

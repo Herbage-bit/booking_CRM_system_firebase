@@ -1,45 +1,66 @@
 /**
- * 客戶的身分：LIFF SDK 取得的 LINE ID token，後端驗證後才知道是哪個 line_id（backend/app/line_auth.py）。
- *
- * - main.tsx 啟動時呼叫 startLiff()（假資料模式不呼叫，getIdToken 回傳 null）。
- * - 在 LINE 裡開啟時已經登入；在 LINE 以外的瀏覽器開啟時，先導到 LINE 登入，登入完回到這一頁。
- * - ID token 約 1 小時過期：外部瀏覽器重新登入；LINE 裡無法重新登入，照樣送出，後端回 401 時畫面提示重新開啟。
+ * LINE 登入（LIFF SDK）與 ID token。後端以 ID token 向 LINE 驗證後取得 line_id；
  * 前端不送 line_id 本身：line_id 只能由後端驗證 token 取得，前端送的值都可以被竄改。
+ *
+ * - 在 LINE App 裡開啟（https://liff.line.me/<LIFF ID>、聊天室或圖文選單的連結）：liff.init 會自動登入。
+ * - 在一般瀏覽器開啟：withLoginOnExternalBrowser 讓 liff.init 自動導到 LINE 登入頁，登入後回到這頁再 init 一次。
+ * - LINE 只接受 LIFF 的 Endpoint URL（LINE Developers Console 設定，必須是 HTTPS）底下的頁面，
+ *   本機 http://localhost 不能登入；本機測試方式見 system_layout.md 5-7。
+ * - 開發模式的假資料（USE_MOCK）不載入 SDK：SDK 以動態 import 載入，假資料模式不會下載。
  */
-import liff from '@line/liff'
+import { ApiError } from '../api/client'
+import { LIFF_ID, USE_MOCK } from './env'
 
-let ready: Promise<void> | null = null
+type Liff = (typeof import('@line/liff'))['default']
 
-/** 導向 LINE 登入：頁面會離開，回傳的 Promise 不會結束（後續的請求就不會送出） */
-function redirectToLogin(): Promise<never> {
-  liff.login({ redirectUri: window.location.href })
-  return new Promise<never>(() => {})
-}
+// 整個頁面只 init 一次；失敗時清掉，讓「重新載入」可以再試
+let ready: Promise<Liff> | null = null
 
-async function init(): Promise<void> {
-  const liffId = import.meta.env.VITE_LIFF_ID
-  if (!liffId) throw new Error('尚未設定 LIFF ID，請洽管理員')
-  try {
-    await liff.init({ liffId })
-  } catch {
-    throw new Error('LINE 初始化失敗，請關閉頁面後重新開啟')
-  }
-  if (!liff.isLoggedIn()) await redirectToLogin()
-}
+/** 已導到 LINE 登入頁：畫面維持載入中，不要顯示錯誤 */
+const leavingPage = () => new Promise<never>(() => {})
 
-/** 初始化 LIFF（只做一次）。失敗時，之後的 API 請求會以同一個錯誤失敗，由畫面顯示 */
-export function startLiff(): Promise<void> {
-  ready ??= init()
+function initLiff(): Promise<Liff> {
+  ready ??= (async () => {
+    if (!LIFF_ID) throw new ApiError(0, 0, '尚未設定 LIFF ID（VITE_LIFF_ID），請聯絡診所')
+    const { default: liff } = await import('@line/liff')
+    try {
+      await liff.init({ liffId: LIFF_ID, withLoginOnExternalBrowser: true })
+    } catch (error) {
+      console.error('liff.init 失敗', error)
+      const detail = error instanceof Error ? `（${error.message}）` : ''
+      throw new ApiError(0, 0, `無法啟動 LINE 登入，請從 LINE 重新開啟頁面${detail}`)
+    }
+    if (!liff.isLoggedIn()) {
+      liff.login()
+      return leavingPage()
+    }
+    return liff
+  })().catch((error: unknown) => {
+    ready = null
+    throw error
+  })
   return ready
 }
 
+/** 開始初始化、不等結果：main.tsx 在 render 前呼叫，讓 LIFF 儘早處理網址上的登入參數。錯誤在取 token 時再顯示 */
+export function startLiff(): void {
+  if (!USE_MOCK) initLiff().catch(() => {})
+}
+
+/** 呼叫後端時帶的 ID token；假資料模式回傳 null */
 export async function getIdToken(): Promise<string | null> {
-  if (ready === null) return null
-  await ready
-  const decoded = liff.getDecodedIDToken()
-  if (decoded?.exp !== undefined && decoded.exp * 1000 <= Date.now() && !liff.isInClient()) {
+  if (USE_MOCK) return null
+  const liff = await initLiff()
+  const token = liff.getIDToken()
+  if (!token) throw new ApiError(401, 401, '無法取得 LINE 登入資訊，請關閉頁面後重新開啟')
+
+  // ID token 有到期時間（exp，秒）。一般瀏覽器會沿用存著的 token，過期就重新登入一次；
+  // LINE App 裡每次開啟都會拿到新的，過期時後端回 401，畫面請客戶重新開啟
+  const exp = liff.getDecodedIDToken()?.exp
+  if (exp !== undefined && exp * 1000 < Date.now() + 30_000 && !liff.isInClient()) {
     liff.logout()
-    await redirectToLogin()
+    liff.login()
+    return leavingPage()
   }
-  return liff.getIDToken()
+  return token
 }

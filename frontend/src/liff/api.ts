@@ -1,14 +1,15 @@
 /**
  * 客戶（LINE LIFF）呼叫的 API。與員工後台的 src/api/client.ts 分開：
- * - 員工帶的是登入取得的 JWT（localStorage），401 會導回員工登入頁；客戶帶的是 LINE 的 ID token，沒有登入頁。
- * - 開發模式預設用 mock.ts 的假資料（見 USE_MOCK）；LINE 登入只能在 LIFF 的 Endpoint URL（正式網址）完成。
+ * - 員工帶的是登入取得的 JWT（localStorage），401 會導回員工登入頁；客戶帶的是 LINE 的 ID token（identity.ts），沒有登入頁。
+ * - 開發模式預設用 mock.ts 的假資料（見 env.ts 的 USE_MOCK）；正式打包一律打後端。
  *
- * 後端 API（backend/app/routers/liff.py，以客戶的資料庫帳號連線；line_id 由後端驗證 ID token 取得，不由前端傳）：
- *   GET  /api/liff/me        → LiffProfile                 這個 LINE 綁了哪些客戶資料
+ * 後端 API（backend/app/routers/liff.py，用客戶的資料庫帳號 + RLS；line_id 由後端驗證 ID token 取得，不由前端傳）：
+ *   GET  /api/liff/me        → LiffProfile                 這個 LINE 綁了哪些客戶資料（vw_client_line_profile）
  *   POST /api/liff/bind      ← BindInput → BindResult       usp_bind_client_line
  *   GET  /api/liff/bookings  → LiffBooking[]                vw_client_booking_check，只回還沒開始的，依時間排序
  */
 import { API_BASE_URL, ApiError } from '../api/client'
+import { USE_MOCK } from './env'
 import { getIdToken } from './identity'
 import * as mock from './mock'
 
@@ -43,12 +44,6 @@ export interface LiffBooking {
   ended_at: string
 }
 
-/**
- * 開發時預設用假資料；設 VITE_LIFF_MOCK=false 改打真的後端。
- * 正式打包（import.meta.env.DEV = false）一律打後端，不會帶著假資料上線。
- */
-export const USE_MOCK = import.meta.env.DEV && import.meta.env.VITE_LIFF_MOCK !== 'false'
-
 async function liffFetch<T>(path: string, init: { method?: 'GET' | 'POST'; body?: unknown } = {}): Promise<T> {
   const headers: Record<string, string> = {}
   const idToken = await getIdToken()
@@ -76,8 +71,8 @@ async function liffFetch<T>(path: string, init: { method?: 'GET' | 'POST'; body?
     } catch {
       // 回應不是 JSON，用預設訊息
     }
-    // 客戶沒有登入頁：401（ID token 過期）時重新開啟頁面，LIFF 會重新取得 token
-    if (response.status === 401) message = '登入已過期，請關閉頁面後重新開啟'
+    // 客戶沒有登入頁：401（ID token 過期）時重新開啟頁面，LIFF 會重新取得 token（後端的訊息也是這句）
+    if (response.status === 401) message = 'LINE 登入已過期，請關閉頁面後重新開啟'
     throw new ApiError(response.status, code, message)
   }
   return (await response.json()) as T

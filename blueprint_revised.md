@@ -48,7 +48,7 @@ flowchart TD
 |角色|login|user|role|權限|
 |---|---|---|---|---|
 |系統管理員、員工|booking_app_api|app_api|role_app|員工後台用到的 view / function（`SELECT`）與 SP（`EXECUTE`）；員工可讀取所有預約與業績、可替任何員工開設時段、約課、取消（櫃台代約）。管理員限定的操作（員工管理）由後端與 SP 檢查職位|
-|客戶|booking_client_api|client_api|role_client|綁定 LINE 帳號（`usp_bind_client_line`）；查自己已預約的課（`vw_client_booking_check`）；查是否已綁定（`vw_client_line_profile`）；`dbo.client` 有 RLS，只看得到自己的列|
+|客戶|booking_client_api|client_api|role_client|綁定 LINE 帳號（`usp_bind_client_line`）；查自己的基本資料（`vw_client_line_profile`）與已預約的課（`vw_client_booking_check`）；`dbo.client` 有 RLS，只看得到自己的列|
 
 - 建立腳本：`db/security/setup_logins.sql`（密碼以 sqlcmd 變數傳入、不進 git）。login 是整台伺服器共用，名稱帶專案前綴 `booking_`。管理員與員工共用 `app_api`：兩者的差別已由後端與 SP 擋下，資料庫帳號再分開只是重複防守，後端還得依登入者切換連線池。
 
@@ -62,18 +62,19 @@ sequenceDiagram
     participant API as FastAPI
     participant DB as SQL Server
 
-    U->>API: 登入（員工：帳號密碼或 Google（白名單 = 員工 email）／客戶：Line 登入）
-    API-->>U: 發給 JWT（內含 employee_id 或 client_id、角色）
-    U->>API: 之後每次請求帶 JWT
-    API->>API: 驗證 JWT，檢查角色可否呼叫此 API
-    API->>DB: 以對應角色連線，並 sp_set_session_context 寫入使用者 id
+    U->>API: 登入（員工：帳號密碼或 Google（白名單 = 員工 email））
+    API-->>U: 發給 JWT（aud = employee，內含 employee_id、角色）
+    Note over U,API: 客戶不經過登入 API：在 LINE 開啟 LIFF，由 LINE 發 ID token
+    U->>API: 之後每次請求帶 token（員工：JWT／客戶：LINE ID token）
+    API->>API: 員工：驗證 JWT，檢查角色可否呼叫此 API／客戶：向 LINE 驗證 ID token，取得 line_id
+    API->>DB: 以對應角色連線；客戶另以 sp_set_session_context 寫入 line_id
     DB->>DB: 客戶連線時，RLS 依 SESSION_CONTEXT 過濾資料列
     DB-->>API: 回傳結果
 ```
 
 - **JWT（應用層）**：識別「網頁上是誰在操作」，並依角色決定能呼叫哪些 API。
 - **RLS（資料層）**：DB 連線池看到的永遠是同一個 login，無法分辨使用者，因此 API 每次請求先把使用者 id 寫入 `SESSION_CONTEXT`，再由 Row-Level Security 判斷資料列：
-  - 客戶：**FILTER predicate**，只看得到自己的預約 ✅ 已完成（DB：`db/repeatable/rls/rls_client.sql`；後端 LIFF API 待做）
+  - 客戶：**FILTER predicate**，只看得到自己的預約 ✅ 已完成（DB：`db/repeatable/rls/rls_client.sql`；後端：`backend/app/routers/liff.py`，以 `booking_client_api` 連線）
     - 原則 `pol_client_line` 掛在 `dbo.client`、述詞 `fn_rls_client(line_id)`：使用者是 `client_api` 時只看得到 `line_id = SESSION_CONTEXT(N'line_id')` 的列；其他使用者放行。寫入 SESSION_CONTEXT 的是 LINE 的 `line_id`（驗證 LINE ID token 後取得），不是 `client_id`：同一個人在各分院有多筆 client，但綁同一個 LINE
     - 只過濾 `client`，`booking` 靠客戶端 view 的 INNER JOIN `client` 間接濾掉，不在 `booking` 掛述詞（要經過 `client_purchased` 才找得到 `line_id`，員工每次查預約都要多付這個成本）
     - `usp_bind_client_line` 加 `WITH EXECUTE AS OWNER`：綁定前客戶的 `line_id` 還是 NULL，以 `client_api` 執行會一筆都查不到
@@ -296,8 +297,8 @@ daily_settlement{
      - 營收歸屬分院：~~新增 `client_purchased.clinic_id`~~ 不需要了。V011 起客戶依分院隔離、所屬分院不能改，購買的分院就是 `client.clinic_visit`，營收直接以它歸屬。
      - 退費金額：~~新增 `client_purchased.refund_amount`~~ 不需要了。退費規則簡化為一律全額退，`usp_refund` 只讓一堂都還沒上過的購買退費（50805），退費金額就是售價。
    - `vw_daily_settlement_details`：每日結帳紀錄，「一間分院一天一列」，含分院名稱、結帳員工姓名與實收（系統金額 − 短少）。當天的明細與合計不另開 view：明細讀 `vw_client_purchased`、合計讀 `vw_revenue_detail` ✅ 已完成
-   - `vw_client_booking_check`：客戶（LINE LIFF）查自己已預約的課，「一筆預約一列」，建在 `vw_booking_detail` 上再 join `client` 取 `line_id`；只放日期時間、分院（時段所在分院）、療程名稱、治療師與 `booking_id`，不含治療紀錄、抽成、價格。後端一律以 `WHERE line_id = ?` 篩選，只授權給 `role_client` ✅ 已完成
-   - `vw_client_line_profile`：客戶（LINE LIFF）開頁面時判斷是否已綁定，「一筆 client 一列」，只放 `line_id`、`client_id`、姓名、所屬分院，不含電話等個資。後端以 `WHERE line_id = ?` 篩選，查不到 = 還沒綁定，只授權給 `role_client` ✅ 已完成
+   - `vw_client_booking_check`：客戶（LINE LIFF）查自己已預約的課，「一筆預約一列」，建在 `vw_booking_detail` 上再 join `client` 取 `line_id`；只放日期時間、分院（時段所在分院）、療程名稱、治療師與 `booking_id`，不含治療紀錄、抽成、價格。後端一律以 `WHERE line_id = ?` 篩選、只回還沒開始的（`GET /api/liff/bookings`），只授權給 `role_client` ✅ 已完成
+   - `vw_client_line_profile`：客戶（LINE LIFF）查自己的基本資料，「一筆客戶資料一列」（本人在各分院各一筆，綁同一個 LINE），直接 `FROM client`（RLS 過濾），只放 `line_id`、`client_id`、姓名、所屬分院；不含電話、email、生日。後端以 `WHERE line_id = ?` 篩選，查不到 = 還沒綁定（`GET /api/liff/me`），只授權給 `role_client` ✅ 已完成
    - 判斷原則：參數只用來篩選結果就用 view；SP 與報表要共用的規則，或參數會影響計算過程（例如業績的日期區間），才用 function。
    - 含商業規則的計算以 inline table-valued function 撰寫，規則只在 DB 定義一次，SP 與報表共用：
      1. fn_get_used_session_count: 某筆購買紀錄的已用堂數（booked、completed 扣堂；no_show、canceled 不扣），`vw_client_purchased` 以此計算剩餘堂數 ✅ 已完成
@@ -332,7 +333,7 @@ daily_settlement{
    - 每日結帳
    1. usp_settle_daily: 結帳（`@clinic_id`、`@settled_on`、`@short_amount`：0 = 金額無誤，> 0 = 短少）。系統金額由 SP 從 `vw_revenue_detail` 計算（購買 − 退費），不由外部傳入；檢查操作者在職、分院存在、結帳日不晚於今天、短少不為負、這間分院這一天還沒結過（`UPDLOCK, HOLDLOCK` 鎖住該日，兩人同時結帳時後到的被擋下）✅ 已完成
    - 客戶（LINE LIFF）
-   1. usp_bind_client_line: 綁定 LINE 帳號（`@line_id`、`@phone`、`@client_name`）。電話 + 姓名雙重比對，綁定本人在所有營業中分院的客戶資料；電話為 NULL 的客戶比對不到（同名同姓分不出來，要先請櫃台補電話）。已綁其他 LINE 不覆蓋（請櫃台解除），一個 LINE 只能綁一個人；同一個 LINE 重綁不算錯 ✅ 已完成（DB；後端 LIFF API 與前端待做）
+   1. usp_bind_client_line: 綁定 LINE 帳號（`@line_id`、`@phone`、`@client_name`）。電話 + 姓名雙重比對，綁定本人在所有營業中分院的客戶資料；電話為 NULL 的客戶比對不到（同名同姓分不出來，要先請櫃台補電話）。已綁其他 LINE 不覆蓋（請櫃台解除），一個 LINE 只能綁一個人；同一個 LINE 重綁不算錯 ✅ 已完成（`POST /api/liff/bind`）
       - `@line_id` 由後端驗證 LINE ID token 後取得，不是客戶輸入的值；客戶本人操作，沒有 `@operator`、不寫 `booking_log`，唯一授權給 `role_client` 的物件
       - 風險：知道某位客戶電話與姓名的人（例如家人）可以先把自己的 LINE 綁上去；之後要更嚴格時改為「電話 + 櫃台提供的驗證碼」
       - 待做：櫃台解除綁定的 SP（客戶換 LINE 帳號、或綁錯時）
@@ -375,7 +376,7 @@ API-.->|MessageAPI: 推播通知|server-.->user
 - **資料庫**：**RDS for SQL Server（Express）**，放在 private subnet、不對外開放，啟用儲存加密與每日自動備份。
 - **映像檔**：後端 Docker image 存放於 **ECR**。
 - **機密與監控**：密碼、金鑰存放於 **SSM Parameter Store**；日誌與告警使用 **CloudWatch**；以 **AWS Budgets** 監控花費。
-- **網頁安全標頭**：由 CloudFront（response headers policy）加上 **Content-Security-Policy**，只允許載入自己網域與 Google 登入的 script，降低 XSS 風險；不需改程式。選配：**AWS WAF** 的 IP 白名單，只限員工 API、只允許各分院的固定 IP（客戶的 LINE LIFF 不能鎖）。
+- **網頁安全標頭**：由 CloudFront（response headers policy）加上 **Content-Security-Policy**，只允許載入自己網域與 Google 登入的 script，降低 XSS 風險；不需改程式。LIFF SDK 已打包在前端，不用另外允許 script，但 `connect-src` 要允許 LINE 的網域（`https://api.line.me`、`https://access.line.me` 等），否則 `liff.init` 會失敗。選配：**AWS WAF** 的 IP 白名單，只限員工 API、只允許各分院的固定 IP（客戶的 LINE LIFF 不能鎖）。
 - 前端與 API 共用同一個網域，之後若把 token 改存 httpOnly cookie，可以直接設 `SameSite=Strict`，不必處理跨網域 cookie 與大部分 CSRF 問題。
 - **區域**：東京 `ap-northeast-1`(但現在帳號好像不能改?)。
 
@@ -452,7 +453,7 @@ API-.->|MessageAPI: 推播通知|server-.->user
 - **預約提醒**：由 **EventBridge Scheduler** 每天 18:00 觸發後端，查詢隔天的預約，透過 Line MessageAPI 推播提醒給客戶。
 - **查詢預約**：客戶在 Line 中開啟 LIFF 頁面，以 Line 登入後，後端驗證身分，以 `client_api` 權限查詢該客戶自己的預約。
 - **帳號綁定**：客戶第一次使用時，在 LIFF 輸入電話與姓名，雙重比對後完成 `client.line_id` 綁定（`usp_bind_client_line`，本人在各分院的資料一次綁定）。原規劃的「櫃台提供的驗證碼」先不做，之後需要更嚴格時再加。
-- **前端**：同一個 Vite 專案的第二個入口 `liff.html`（`src/liff/`），與員工後台分開打包；LIFF 的 Endpoint URL 填 `https://<網域>/liff.html`。綁定與我的預約兩個畫面 ✅ 已完成（先用假資料；後端 `/api/liff` 與 LIFF SDK 待做）
+- **前端**：同一個 Vite 專案的第二個入口 `liff.html`（`src/liff/`），與員工後台分開打包；LIFF 的 Endpoint URL 填 `https://<網域>/liff.html`。綁定與我的預約兩個畫面、LIFF SDK、後端 `/api/liff`（以 LINE 的 verify API 驗證 ID token，`client_api` + RLS 查詢）✅ 已完成；部署時只需改 LIFF 的 Endpoint URL 與環境變數（清單見 `system_layout.md` 第 6 節「正式部署時要改的地方」）
 - LIFF 與 Line webhook 都需要 HTTPS，由 CloudFront 提供。
 
 #### 2. AI agent：以自然語言協助購課、約課、銷課

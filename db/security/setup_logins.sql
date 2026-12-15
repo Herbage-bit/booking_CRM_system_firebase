@@ -2,8 +2,8 @@
 
    帳號（login 名稱帶專案前綴：login 是整台伺服器共用，本機其他專案已有 app_api）：
      login booking_app_api    → user app_api    → role role_app     員工後台（管理員 + 員工）。管理員限定的操作由後端與 SP（檢查 @operator 的職位）擋，不另開帳號。
-     login booking_client_api → user client_api → role role_client  客戶（LINE LIFF）。目前授權 usp_bind_client_line、vw_client_booking_check、vw_client_line_profile；dbo.client 有 RLS（db/repeatable/rls/rls_client.sql）。
-   後端連線字串的 UID 填 login 名稱（booking_app_api），不是 user 名稱。
+     login booking_client_api → user client_api → role role_client  客戶（LINE LIFF，backend/app/routers/liff.py）。只授權 LIFF 用到的 vw_client_line_profile、vw_client_booking_check、usp_bind_client_line；dbo.client 有 RLS（db/repeatable/rls/rls_client.sql）。
+   後端連線字串的 UID 填 login 名稱，不是 user 名稱：DB_CONNECTION_STRING 用 booking_app_api，CLIENT_DB_CONNECTION_STRING 用 booking_client_api。
 
    執行（需要能建立 login 的帳號，例如本機 sysadmin、RDS 的 master user）：
      sqlcmd：sqlcmd -S localhost -I -f 65001 -b -C -i db/security/setup_logins.sql -v APP_API_PASSWORD="..." CLIENT_API_PASSWORD="..."
@@ -115,10 +115,11 @@ GRANT EXECUTE ON OBJECT::dbo.usp_update_client           TO role_app;
 GRANT EXECUTE ON OBJECT::dbo.usp_update_employee         TO role_app;
 
 -- role_client：客戶（LINE LIFF）。dbo.client 有 RLS，client_api 只看得到 SESSION_CONTEXT(N'line_id') 那位客戶的列；
--- 後端驗證 LINE ID token 後，在同一個 batch 先 sp_set_session_context 再查詢，並照樣加 WHERE line_id = ?。
-GRANT SELECT  ON OBJECT::dbo.vw_client_booking_check     TO role_client;
-GRANT SELECT  ON OBJECT::dbo.vw_client_line_profile      TO role_client;
-GRANT EXECUTE ON OBJECT::dbo.usp_bind_client_line        TO role_client;
+-- 後端驗證 LINE ID token 後，在同一個 batch 先 sp_set_session_context 再查詢，並照樣加 WHERE line_id = ?（backend/app/db.py 的 client_run）。
+-- 給 role_client 的 view 都要 INNER JOIN client（或直接 FROM client），RLS 才會連帶濾掉別人的資料。
+GRANT SELECT  ON OBJECT::dbo.vw_client_line_profile      TO role_client;   -- GET  /api/liff/me
+GRANT SELECT  ON OBJECT::dbo.vw_client_booking_check     TO role_client;   -- GET  /api/liff/bookings
+GRANT EXECUTE ON OBJECT::dbo.usp_bind_client_line        TO role_client;   -- POST /api/liff/bind
 
 -- 不可直接給 vw_booking_detail：含所有客戶的預約、therapy_record、commission_rate。
 GO

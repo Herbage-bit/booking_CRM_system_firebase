@@ -6,9 +6,9 @@ const TOKEN_KEY = 'crm.token'
 /**
  * API 的網址前綴（打包時由 VITE_API_BASE_URL 決定，只寫到網域，不含 /api，結尾的 / 會拿掉）。
  * - 留白（本機 Vite 代理、AWS 由 CloudFront 把 /api 轉給後端）：打同源的 /api/...
- * - 前端放 Firebase Hosting 時：設成 Cloudflare Tunnel 的 API 網址（例如 https://booking-api.example.com），
- *   跨網域呼叫，後端的 CORS_ORIGINS 要加上前端的網址。token 放在 Authorization header、不用 cookie，所以不需要 credentials。
- * LIFF（src/liff/api.ts）也用這個值。
+ * - 前端與 API 不同網域時（例如部署版的前端放 Firebase Hosting）：設成 API 的網址，跨網域呼叫，
+ *   後端的 CORS_ORIGINS 要加上前端的網址。token 放在 Authorization header、不用 cookie，所以不需要 credentials。
+ * 新的 API 呼叫一律經過這個值，不要寫死 /api。LIFF（src/liff/api.ts）也用它。
  */
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
 

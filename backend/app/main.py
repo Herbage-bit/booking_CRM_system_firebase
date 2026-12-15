@@ -19,6 +19,11 @@ logging.basicConfig(level=logging.INFO)
 
 app = FastAPI(title="自費物理治療預約與客戶管理系統 API")
 
+if settings.line_channel_id and not settings.client_db_connection_string:
+    logging.getLogger(__name__).warning(
+        "已設定 LINE_CHANNEL_ID 但沒有 CLIENT_DB_CONNECTION_STRING：LIFF 沿用員工的資料庫連線，只限本機開發"
+    )
+
 if settings.cors_origin_list:
     app.add_middleware(
         CORSMiddleware,
@@ -75,7 +80,7 @@ def health():
     return {"status": "ok", "auth_mode": settings.auth_mode}
 
 
-# /auth/login 與 /health 不需要登入（/liff 用客戶的 LINE 身分，見下方）；其他 API（包括讀取）一律要登入，沒有 token 或已離職回 401。
+# /auth/login 與 /health 不需要登入；其他 API（包括讀取）一律要登入，沒有 token 或已離職回 401。
 # 各 API 另外以 CurrentOperator 取得操作者（分院隔離、傳給 SP 的 @operator）；
 # FastAPI 在同一個 request 內只執行一次同一個 dependency，所以只查一次員工資料
 app.include_router(auth_router.router, prefix="/api")
@@ -92,5 +97,5 @@ _data_routers = (
 for _router in _data_routers:
     app.include_router(_router, prefix="/api", dependencies=_login_required)
 
-# 客戶（LINE LIFF）：不用員工登入，各 API 以 LINE ID token 取得 line_id（routers/liff.py）
+# 客戶（LINE LIFF）：不用員工登入，身分是 LINE ID token（routers/liff.py），資料庫用客戶的帳號
 app.include_router(liff.router, prefix="/api")

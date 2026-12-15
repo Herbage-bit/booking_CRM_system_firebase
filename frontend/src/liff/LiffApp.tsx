@@ -1,9 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button, Result, Spin } from 'antd'
 import { errorMessage } from '../api/client'
-import { getProfile, USE_MOCK } from './api'
+import { getProfile } from './api'
 import BindView from './BindView'
 import BookingsView from './BookingsView'
+import { USE_MOCK } from './env'
 import { MOCK_CLIENT, resetMock } from './mock'
 
 /**
